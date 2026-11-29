@@ -12,6 +12,8 @@
 | [REQ-0003](requirements/REQ-0003-pomodoro-floating.md) | 需求 | 番茄钟浮层化 + 时长可配 + 系统通知 | implemented | `plugins/pomodoro/panel.rs`、`app/view/{mod,titlebar}.rs` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |
+| [BUG-0003](bugs/BUG-0003-main-window-not-shown.md) | 缺陷 | release 启动后主窗口不显示 | fixed | `app/src/main.rs` |
+| [BUG-0004](bugs/BUG-0004-vault-chip-stacked-vertically.md) | 缺陷 | 清单 chip 标签与计数竖排成圆形 | fixed | `app/view/sidebar.rs` |
 | [ADR-0001](adr/ADR-0001-rust-2024.md) | 决策 | 迁移到 Rust 2024 edition | accepted | `Cargo.toml`、`rust-toolchain.toml` |
 | [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md) | 决策 | CI 使用自建 runner `qc`，本机只做格式校验 | accepted | `.github/workflows/`、`AGENTS.md` |
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |

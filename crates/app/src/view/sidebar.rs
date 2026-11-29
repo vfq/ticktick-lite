@@ -147,6 +147,12 @@ fn vault_chip(
     let mut chip = div()
         .id(id)
         .cursor_pointer()
+        // gpui 的 div 默认主轴是 **纵向**：不显式 flex_row，标签与计数会上下摞成两行，
+        // chip 被撑成圆形胶囊（BUG-0004）。这一条和下面的 flex_shrink_0 缺一不可。
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
         // gpui 的 flex_shrink 默认是 1.0：不加这句，横向空间不足时 chip 会被压窄，
         // 里面的文字随之换行溢出 36px 行高，被后绘制的任务区盖住（BUG-0002）。
         .flex_shrink_0()

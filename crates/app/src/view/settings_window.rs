@@ -13,6 +13,7 @@ use ticktick_core::Database;
 use ticktick_core::model::{TAG_PALETTE, color_to_hex};
 use ticktick_core::repo::{self, TagCount};
 
+use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};
 use crate::theme_ext as tx;
 
@@ -83,7 +84,13 @@ pub fn open_or_focus(
     });
 
     match opened {
-        Ok((new_handle, _view)) => *handle = Some(new_handle),
+        Ok((new_handle, _view)) => {
+            // 与主窗同一个坑（BUG-0003）：gpui-pre-windows 的 show=true 分支拿
+            // showCmd=SW_HIDE 的 placement 调 SetWindowPlacement，窗口建好却不显示。
+            // 设置窗走的是另一条 open_window，必须同样补一次显式显示。
+            let _ = new_handle.update(cx, |_, window, _| platform::show_window(window));
+            *handle = Some(new_handle);
+        }
         Err(e) => log::error!("打开设置窗口失败: {e}"),
     }
 }
