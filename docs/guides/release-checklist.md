@@ -62,4 +62,14 @@ gh release create v0.x.0 target/release/ticktick.exe \
 - [ ] tag 与 `Cargo.toml` 的 `version` 一致
 - [ ] release notes 里列出破坏性变更（如导出格式升级）
 - [ ] 上传的是 `target/release/ticktick.exe` 本体，附 SHA256；不要上传整个 `target/`
-- [ ] tag 打在 CI 全绿的提交上（tag 触发的 `CI` run 也要绿）
+- [ ] tag 指向的提交其 `CI` run 必须全绿。注意 `ci.yml` 只在 `push: branches: [main]` 触发，
+  **tag 本身不会产生新的 run**，所以要在打 tag 前确认 HEAD 那次 run 的结论
+
+## 6. 发布记录
+
+| 版本 | 日期 | 提交 | exe 大小 | SHA256（前 16 位） | CI run |
+|---|---|---|---|---|---|
+| v0.1.0 | 2026-11-29 | `6852da1` | 24.0 MB | `f53fd85095a236b6` | `46230246231`（4/4 绿） |
+
+发布包与提交的对应关系靠这张表追溯：`gh release view <tag>` 看资产，
+再用 `sha256sum` 对比本机产物，即可确认上传的二进制确实来自该提交。
