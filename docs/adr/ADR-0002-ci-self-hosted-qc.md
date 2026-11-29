@@ -3,7 +3,7 @@ id: ADR-0002
 title: CI 使用自建 runner qc，本机只做格式校验
 status: accepted
 date: 2026-11-26
-updated: 2026-11-26
+updated: 2026-11-29
 deciders: [vfq]
 related: [ADR-0001]
 ---
@@ -52,10 +52,31 @@ related: [ADR-0001]
 
 - ✅ `cargo fmt --all` / `--check`
 - ⚠️ `cargo check` —— 仅阶段验收，人工触发一次
-- ❌ `cargo build` / `run` / `test` / `clippy`
+- ⚠️ `cargo build --release` —— 仅打发布包，人工触发（见下方修订）
+- ❌ `cargo build`（debug）/ `run` / `test` / `clippy`
 
 第二条理由与技术洁癖无关：本项目 `target/` 上**并发运行两个 cargo 进程会互锁 `.o` 文件**，
 Windows 报「拒绝访问 (os error 5)」，导致构建莫名失败。此坑已在开发中实际踩到一次。
+
+## 修订（2026-11-29）：发布构建落回本机
+
+`windows-check.yml` 依赖的 GitHub 托管 runner 在该账户上始终无法分配（计费原因），
+意味着 CI 侧**没有任何路径能产出 Windows 二进制**。发布包因此改为在本机构建：
+
+```bash
+cargo build --release -p ticktick-app   # → target/release/ticktick.exe
+```
+
+这不是对「编译走 CI」原则的放弃，而是承认边界：**CI 负责正确性（fmt / clippy / test），
+本机负责 Windows 产物**。二者的重叠区（core）仍由 CI 单点把关，本机不跑 core 的 test/clippy。
+
+配套约束：
+
+- 本机 release 构建前必须先确认 CI 全绿，不得在 CI 红的提交上出包。
+- `[profile.release]` 固定为 `thin` LTO + `codegen-units=1` + `strip=symbols`，
+  `panic` 保持 `unwind`（gpui 窗口回调外层有 `catch_unwind`）。
+- 同一时刻只允许一个 cargo 进程，构建期间不并发跑 `check`/`fmt`。
+
 
 ## 后果
 

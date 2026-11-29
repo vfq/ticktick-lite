@@ -19,3 +19,12 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 [profile.dev]
 debug = 1
 incremental = true
+
+# 发布配置：用 thin LTO 而不是 fat，编译时间约为 fat 的 1/3、体积收益接近；
+# panic 保持默认 unwind —— gpui 内部有 catch_unwind，改 abort 会让窗口回调里的
+# panic 直接带走进程而不是被框架兜住。
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

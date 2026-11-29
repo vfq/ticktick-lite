@@ -2,7 +2,7 @@
 id: GUIDE-0001
 title: 构建与运行
 status: active
-updated: 2026-11-26
+updated: 2026-11-29
 ---
 
 # 构建与运行
@@ -25,7 +25,7 @@ cargo fmt --all -- --check   # 检查是否已格式化（CI 同款）
 
 编译与测试一律走 GitHub Actions，本机不跑 `cargo build` / `test` / `clippy`。
 
-**唯一例外**：阶段验收时允许人工执行一次 Check（只 Check、不产出二进制——跳过 codegen 与链接，快且不占磁盘）：
+**例外一（阶段验收）**：允许人工执行一次 Check。只 Check、不产出二进制——跳过 codegen 与链接，快且不占磁盘：
 
 ```bash
 cargo check --workspace --all-targets                 # 默认特性（含番茄钟插件）
@@ -36,7 +36,35 @@ cargo check -p ticktick-app --no-default-features     # 关掉 pomodoro feature 
 `RootView` 的字段、标题栏入口、`sync_pomodoro_config` 都会走另一套分支，
 CI（只跑 core）永远覆盖不到。历史上这里最容易留下 `unused_mut` 之类的告警。
 
-## 通过 CI 获取构建产物
+**例外二（打发布包）**：出可分发二进制时允许在本机执行（见下一节）。
+
+## 本机打发布包
+
+```bash
+cargo build --release -p ticktick-app
+# 产物：target/release/ticktick.exe（单文件，运行时不需要任何附带 DLL）
+```
+
+发布 profile 定义在根 `Cargo.toml`：
+
+| 选项 | 取值 | 理由 |
+|---|---|---|
+| `lto` | `thin` | 体积收益接近 fat，编译时间约为 1/3。fat LTO 在低配机上链接阶段容易 OOM |
+| `codegen-units` | `1` | 单 CGU 让跨模块内联更彻底 |
+| `strip` | `symbols` | 去掉调试符号，exe 明显变小；堆栈里仍有函数名 |
+| `panic` | 默认 `unwind` | **不要改 `abort`**：gpui 在窗口回调外层有 `catch_unwind`，abort 会把单个回调的 panic 升级成整个进程退出 |
+
+首次全量约 20–40 分钟，之后增量 1–3 分钟。`target/` 只保留一份，切换 debug/release 会各占一份
+（全量后 `target/` 约 4–6 GB）。
+
+自检：
+
+```bash
+ls -lh target/release/ticktick.exe
+./target/release/ticktick.exe        # 应正常出窗，无控制台报错
+```
+
+## 通过 CI 获取构建产物（可选）
 
 1. 推送后打开仓库的 Actions 页面，确认 `CI` workflow 通过。
 2. 需要 Windows 二进制时，手动触发 `windows-check` workflow：
@@ -46,8 +74,9 @@ CI（只跑 core）永远覆盖不到。历史上这里最容易留下 `unused_m
    ```
 3. 构建产物从该 run 的 Artifacts 下载。
 
-> 若 GitHub 托管 runner 因计费不可分配，`windows-check` 会一直 queued。
-> 此时退化方案：在本机跑一次 `cargo build --release`，并在 PR 中记录。
+> 本账户的 GitHub 托管 runner 因计费无法分配，`windows-check` 会一直 queued，
+> **因此发布包以「本机打发布包」为主路径**，这条 CI 路径保留给将来接入
+> Windows self-hosted runner 时使用。不要在发版时依赖它。
 
 ## 数据文件位置
 

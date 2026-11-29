@@ -2,7 +2,7 @@
 id: GUIDE-0003
 title: 发布检查清单
 status: active
-updated: 2026-11-26
+updated: 2026-11-29
 ---
 
 # 发布检查清单
@@ -12,7 +12,8 @@ updated: 2026-11-26
 - [ ] `cargo fmt --all -- --check` 通过（本机）
 - [ ] CI `CI` workflow 全绿（`fmt` / `clippy (core)` / `test (core)` / `docs`）
 - [ ] 本机 `cargo check --workspace --all-targets` 与 `cargo check -p ticktick-app --no-default-features` 均 0 error 0 warning（CI 覆盖不到 app/plugin，见 ADR-0002）
-- [ ] 可选：`gh workflow run windows-check.yml -f full_build=true` 拿 Windows 产物。**该 workflow 跑在 GitHub 托管 runner 上，本账户因计费无法分配时会长挂 queued**，此时改用本机 `cargo build --release`
+- [ ] 本机 `cargo build --release -p ticktick-app` 产出 `target/release/ticktick.exe`，且能正常启动（gpui 的 Windows 后端在 CI 的 Linux runner 上编不了，**发布包只能本地构建**，见 ADR-0002）
+- [ ] 记录 exe 大小与构建耗时（写进 release notes，便于对比相邻版本有没有异常膨胀）
 - [ ] 无 `TODO` / `dbg!` / `println!` 残留（`rg -n 'dbg!|println!' crates plugins`）
 - [ ] `Cargo.lock` 已提交且与 `Cargo.toml` 一致
 
@@ -47,11 +48,18 @@ updated: 2026-11-26
 ## 5. 发布
 
 ```bash
+# 1) 本机出二进制
+cargo build --release -p ticktick-app
+sha256sum target/release/ticktick.exe
+
+# 2) 打 tag 并上传
 git tag -a v0.x.0 -m "v0.x.0"
 git push origin v0.x.0
-gh release create v0.x.0 --title "v0.x.0" --notes-file CHANGELOG.md
+gh release create v0.x.0 target/release/ticktick.exe \
+  --title "v0.x.0" --notes-file CHANGELOG.md
 ```
 
 - [ ] tag 与 `Cargo.toml` 的 `version` 一致
 - [ ] release notes 里列出破坏性变更（如导出格式升级）
-- [ ] 二进制从 CI 的 Artifacts 取，不本地构建
+- [ ] 上传的是 `target/release/ticktick.exe` 本体，附 SHA256；不要上传整个 `target/`
+- [ ] tag 打在 CI 全绿的提交上（tag 触发的 `CI` run 也要绿）

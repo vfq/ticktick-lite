@@ -6,12 +6,16 @@
 
 - ✅ 允许：`cargo fmt --all`、`cargo fmt --all -- --check`
 - ⚠️ 受限：`cargo check` —— **仅在阶段验收时执行一次**，由人工确认，不产出二进制
-- ❌ 禁止：`cargo build`、`cargo run`、`cargo test`、`cargo clippy`（这些一律走 CI）
+- ⚠️ 受限：`cargo build --release -p ticktick-app` —— **仅打发布包时执行**，由人工确认；
+  CI 侧没有可用 Windows runner，发布二进制只能本机出（`windows-check.yml` 的托管 runner 长挂 queued）
+- ❌ 禁止：`cargo build`（debug）、`cargo run`、`cargo test`、`cargo clippy`（这些一律走 CI）
 
 理由见 [ADR-0002](docs/adr/ADR-0002-ci-self-hosted-qc.md)。动机有两条：
 1. 保持本地与 CI 的结果一致，避免"本机能跑、CI 挂"；
 2. 本项目 `target/` 上的 cargo 并发会互相锁死 `.o` 文件（Windows 报「拒绝访问 os error 5」），
    所以同一时刻只允许一个 cargo 进程。
+
+发布构建前必须确认 CI 全绿——本机出包不等于跳过 CI 的正确性门禁。
 
 ## 2. 改动必须同时落文档
 
