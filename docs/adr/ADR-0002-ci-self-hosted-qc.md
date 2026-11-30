@@ -48,7 +48,7 @@ related: [ADR-0001]
 
 ### 3. 本机只允许 `cargo fmt`
 
-`AGENTS.md` 明文规定：
+[docs/AGENTS.md](../AGENTS.md) 明文规定：
 
 - ✅ `cargo fmt --all` / `--check`
 - ⚠️ `cargo check` —— 仅阶段验收，人工触发一次

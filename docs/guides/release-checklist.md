@@ -29,7 +29,7 @@ updated: 2026-11-29
 - [ ] 本次改动的 REQ / BUG / ADR 状态已置为 `implemented` / `fixed` / `accepted`
 - [ ] `docs/README.md` 索引表已更新
 - [ ] `README.md` 的功能表与实际行为一致（历史上出现过"文档说能，代码没做"）
-- [ ] `design/ui-spec.html` 与实际界面一致（若改了布局或配色）
+- [ ] `docs/design/ui-spec.html` 与实际界面一致（若改了布局或配色）
 
 ## 4. 真机验证（CI 覆盖不到，必须人工）
 
@@ -56,7 +56,7 @@ sha256sum target/release/ticktick.exe
 git tag -a v0.x.0 -m "v0.x.0"
 git push origin v0.x.0
 gh release create v0.x.0 target/release/ticktick.exe \
-  --title "v0.x.0" --notes-file CHANGELOG.md
+  --title "v0.x.0" --notes-file docs/CHANGELOG.md
 ```
 
 - [ ] tag 与 `Cargo.toml` 的 `version` 一致

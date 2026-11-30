@@ -36,7 +36,7 @@ cargo check -p ticktick-app --no-default-features   # 无番茄钟插件构建
 
 > 本仓库的 CI 只覆盖**跨平台**部分（`cargo fmt` / core 的 clippy 与测试 / docs 校验），
 > app 与插件依赖 gpui 的 Windows 后端，只能在 Windows 上编译。原因与取舍见
-> `docs/adr/ADR-0002-ci-self-hosted-qc.md`。
+> [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md)。
 
 数据文件位置：`%APPDATA%\ticktick-lite\TickTickLite\data\data.db`
 

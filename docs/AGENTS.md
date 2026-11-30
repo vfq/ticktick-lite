@@ -10,7 +10,7 @@
   CI 侧没有可用 Windows runner，发布二进制只能本机出（`windows-check.yml` 的托管 runner 长挂 queued）
 - ❌ 禁止：`cargo build`（debug）、`cargo run`、`cargo test`、`cargo clippy`（这些一律走 CI）
 
-理由见 [ADR-0002](docs/adr/ADR-0002-ci-self-hosted-qc.md)。动机有两条：
+理由见 [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md)。动机有两条：
 1. 保持本地与 CI 的结果一致，避免"本机能跑、CI 挂"；
 2. 本项目 `target/` 上的 cargo 并发会互相锁死 `.o` 文件（Windows 报「拒绝访问 os error 5」），
    所以同一时刻只允许一个 cargo 进程。
@@ -28,7 +28,12 @@
 | 新增依赖 / 跨模块技术选型 | `docs/adr/ADR-xxxx-*.md` |
 | 以上任意一项 | `docs/README.md` 索引表对应行 + 文档 `updated` 字段 |
 
-文档骨架见 `docs/README.md`。CI 的 `docs` job 会校验 front matter 的四字段。
+文档骨架见 [README.md](README.md)。CI 的 `docs` job 会校验 front matter 的四字段。
+
+**所有文档一律放 `docs/`，仓库根目录不放任何 `.md` / `.html`。**
+本文件即因此从根目录移入此处（见 [ADR-0006](adr/ADR-0006-docs-only-in-docs.md)）。
+副作用：Claude Code / Codex 等工具默认只自动发现根目录的 `AGENTS.md`，
+新会话需要显式指明 `docs/AGENTS.md`，或把本文件路径写进工具配置。
 
 ## 3. 提交规范
 

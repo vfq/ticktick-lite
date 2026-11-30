@@ -1,3 +1,16 @@
+# 滴答 Lite
+
+Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清单、标签四层（选择 / 管理 / 筛选 / 导出带色）、优先级色标、JSON 导出、番茄钟浮层、独立设置窗口、系统托盘。
+
+**本目录是全项目唯一存放文档的地方**——仓库根目录不含任何 `.md` / `.html`（见 [ADR-0006](adr/ADR-0006-docs-only-in-docs.md)）。
+
+- 功能清单、架构与构建方式 → [overview.md](overview.md)
+- 版本变更 → [CHANGELOG.md](CHANGELOG.md)
+- 协作约定与命令约束 → [AGENTS.md](AGENTS.md)
+- 界面规范（可浏览器打开） → [design/ui-spec.html](design/ui-spec.html)
+
+---
+
 # 文档索引
 
 本目录是项目的**单一事实来源**：任何需求、缺陷、技术决策都必须在此留档。
@@ -19,6 +32,20 @@
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |
 | [ADR-0004](adr/ADR-0004-tag-color-and-filter.md) | 决策 | 标签颜色派生与筛选语义 | accepted | `core/model.rs`、`core/repo.rs` |
 | [ADR-0005](adr/ADR-0005-toast-notification.md) | 决策 | Windows 系统通知走 AUMID 注册 + notify-rust | accepted | `app/platform.rs`、`plugins/pomodoro/panel.rs` |
+| [ADR-0006](adr/ADR-0006-docs-only-in-docs.md) | 决策 | 所有文档一律放 `docs/`，根目录不放 `.md` / `.html` | accepted | 全仓库 |
+
+## 根级文档（非 REQ/BUG/ADR）
+
+| 文件 | 职责 |
+|---|---|
+| [overview.md](overview.md) | 项目概览：功能表、架构、构建与运行、导出格式 |
+| [CHANGELOG.md](CHANGELOG.md) | 面向使用者的版本变更记录（Keep a Changelog 格式） |
+| [AGENTS.md](AGENTS.md) | 给自动化代理与协作者的硬约束：命令白名单、文档义务 |
+| [design/ui-spec.html](design/ui-spec.html) | 界面规范与可交互原型 |
+| [README.md](README.md) | 本文件：项目门面 + 文档索引 |
+
+这五个文件都在 `docs/` 下，不属于 `requirements/` `bugs/` `adr/` 三类的命名与 front matter 体系
+（CI 只校验 `docs/*/*.md`），因此无需 `id` / `status` / `updated` 字段。
 
 ## 命名规则
 
