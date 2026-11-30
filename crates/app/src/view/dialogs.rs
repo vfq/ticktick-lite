@@ -10,7 +10,9 @@ use std::rc::Rc;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tag::Tag;
@@ -238,11 +240,23 @@ impl TaskEditorForm {
                 .rounded(px(999.0))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_priority(p, cx)));
             let button = if selected {
+                // 选中的胶囊要染成优先级色。**不能**用 gpui 的 `.hover()` 覆盖：
+                // `Button::render` 内部始终会注册一次 hover 样式（组件库的注释
+                // 说明这是刻意为之），再叠一次就 panic "hover style already set"。
+                // 组件库给出的口子是 `ButtonCustomVariant`，hover/active 也在里面配。
+                let color = tx::priority_color(p);
+                let solid: gpui::Hsla = color.into();
                 button
-                    .bg(tx::priority_color(p))
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(solid)
+                            .foreground(rgb(0xFFFFFF).into())
+                            .hover(solid)
+                            .active(solid),
+                    )
+                    .bg(color)
                     .text_color(rgb(0xFFFFFF))
-                    .hover(|s| s.bg(tx::priority_color(p)))
-                    .border_color(tx::priority_color(p))
+                    .border_color(color)
             } else {
                 button.ghost()
             };

@@ -6,7 +6,7 @@
 //! （见 `gpui-pre-windows-0.3.10/src/window.rs` 的 `dw_style` 组装），
 //! 因此与主窗用同一套 `window_control_area(Drag)` 做法。
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable as _, Size};
@@ -497,7 +497,7 @@ impl SettingsWindow {
             .flex_col()
             .gap_1()
             .child(section_title("外观"))
-            .child(setting_row(
+            .child(setting_row_stacked(
                 "主题",
                 "跟随系统时使用 Windows 的深浅色设置",
                 self.theme_row(cx, s.theme),
@@ -518,9 +518,13 @@ impl SettingsWindow {
     }
 
     /// 三选一的分段控件。组件库没有 segmented control，用一排胶囊 Button 拼，
-    /// 选中态走 `primary()`，其余 `ghost()`。
+    /// 选中态染成强调色，其余 `ghost()`。
+    ///
+    /// 选中态**不能**用 gpui 的 `.hover()` 追加效果：`Button::render` 内部恒定注册
+    /// 一次 hover 样式，叠加会 panic "hover style already set"。要换色就走
+    /// `ButtonCustomVariant`，hover / active 一并配在变体里。
     fn theme_row(&self, cx: &mut Context<Self>, current: ThemeChoice) -> Div {
-        let mut row = div().flex().flex_row().gap_1();
+        let mut row = div().flex().flex_row().flex_wrap().gap_1();
         for choice in ThemeChoice::ALL {
             let button = Button::new(SharedString::from(format!("theme-{}", choice.as_str())))
                 .label(choice.label())
@@ -535,7 +539,18 @@ impl SettingsWindow {
                     cx.notify();
                 }));
             row = row.child(if current == choice {
-                button.primary()
+                let accent = tx::rgba(tx::ACCENT);
+                let solid: Hsla = accent.into();
+                button
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(solid)
+                            .foreground(rgb(0xFFFFFF).into())
+                            .hover(solid)
+                            .active(solid),
+                    )
+                    .bg(accent)
+                    .text_color(rgb(0xFFFFFF))
             } else {
                 button.ghost()
             });
@@ -843,6 +858,35 @@ fn setting_row(label: &'static str, hint: &'static str, control: impl IntoElemen
                 .flex()
                 .flex_col()
                 .gap_1()
+                .min_w_0()
+                .child(div().text_sm().child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tx::rgba(tx::TEXT_FAINT))
+                        .child(hint),
+                ),
+        )
+        .child(control)
+}
+
+/// 控件较宽时用上下分层：标题 + 说明占一行，控件整行铺在下面。
+///
+/// `setting_row` 是左右两栏布局，控件宽度超过剩余空间时会被挤出面板（分段控件
+/// 就踩过这个坑，"深色"直接被裁掉一半）。这里不靠 `flex_wrap` 兜底——折行后
+/// `justify_between` 会把控件丢在奇怪的位置，不如明确分层。
+fn setting_row_stacked(label: &'static str, hint: &'static str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .py_2()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_w_0()
                 .child(div().text_sm().child(label))
                 .child(
                     div()

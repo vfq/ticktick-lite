@@ -342,6 +342,10 @@ fn render_task_row(
         tx::priority_color(prio)
     };
 
+    // 点行进编辑（设计稿的交互承诺）。行内按钮与标签 chip 有自己的
+    // on_click，命中最内层元素，不会连带触发这里。
+    let row_click_id = task.id.clone();
+
     // 高度写死：虚拟列表按同一套数值算偏移，`min_h` 会让实际高度与估算脱节
     let mut row = div()
         .id(SharedString::from(format!("task-{}", task.id)))
@@ -355,6 +359,9 @@ fn render_task_row(
         .border_l_2()
         .border_color(border_color)
         .hover(|s| s.bg(tx::rgba(tx::BG_HOVER)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_task_editor(window, cx, Some(row_click_id.clone()));
+        }))
         .child(
             div()
                 .flex()

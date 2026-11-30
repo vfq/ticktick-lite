@@ -76,3 +76,39 @@ PROGRAM BLOCKED BY SECURITY POLICY: reg.exe
 
 `docs/CHANGELOG.md` 的 v0.2.0 曾把「PerMonitorV2 DPI 感知」记在 manifest 名下，
 实现方式已改为运行时 API，效果不变。
+
+## 补充：运行时声明其实一直是空转（2026-11-30 复查）
+
+真机跑起来日志里一直有这条：
+
+```
+WARN toktok::platform 设置 DPI 感知失败（可能已被预设）: 拒绝访问。 (0x80070005)
+```
+
+查了 exe 里内嵌的清单才明白不是「可能已被预设」，而是**必然已被预设**。rustc
+给 `*-pc-windows-msvc` 生成的默认清单本身就写着：
+
+```xml
+<dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+```
+
+进程在加载时就已经是 PerMonitorV2，`SetProcessDpiAwarenessContext` 自然返回
+`E_ACCESSDENIED`。所以：
+
+- 「不嵌 manifest」这个修复方向是对的（本来也不需要它，rustc 直接给）
+- 运行时那行调用留着当兜底，但日志级别从 `warn` 降到 `info`，措辞改成
+  「无需运行时设置」——它不是故障，不该在日志里吓人
+
+核对方法（不需要任何工具链）：
+
+```python
+d = open('target/debug/toktok.exe', 'rb').read()
+i = d.find(b'PerMonitorV2')
+print(d[i-260:i+80])
+```
+
+**顺带更正上文「回归验证」第三条**：本机 DPI 实测 `GetDpiForSystem() = 96`，
+即 100% 缩放，那条「125% 缩放下不发虚」并没有真被验证过，属于当时的臆断。
+AC-8 的正确结论见 REQ-0005：清单已声明 PerMonitorV2，逐显示器 DPI 由 gpui 按
+`GetDpiForWindow` 取，代码路径成立；125% 的目视核对需要在显示设置里真的切一次。

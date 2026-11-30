@@ -16,16 +16,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
-/// 声明进程级 PerMonitorV2 DPI 感知。
+/// 兜底声明进程级 PerMonitorV2 DPI 感知。
 ///
-/// 原本靠 exe 里的 manifest，但那份 manifest 的 id 与 rustc 自带的那份撞车
-/// （链接期 `CVT1100 duplicate resource: MANIFEST`），改为运行时声明——效果等价。
-/// **必须在任何窗口创建之前调用**，否则返回 ERROR_ACCESS_DENIED（BUG-0005）。
+/// 实测无需自己嵌清单：rustc 给 `*-pc-windows-msvc` 生成的默认清单里已经带了
+/// `<dpiAware>true/pm</dpiAware>` + `<dpiAwareness>PerMonitorV2</dpiAwareness>`，
+/// 进程启动时就已经是 PerMonitorV2。因此这里的调用基本都会返回
+/// `E_ACCESSDENIED`（已设定过不能再改），走 info 而不是 warn——这不是故障。
+///
+/// 之所以保留：一旦将来 rustc 的默认清单变了，这行还能兜住。自己嵌清单反而会
+/// 撞上 `CVT1100 duplicate resource: MANIFEST`（BUG-0005）。
 pub fn enable_per_monitor_dpi() {
     unsafe {
         if let Err(e) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
-            // 已被兼容性设置或父进程设过时会失败，不是致命错误
-            log::warn!("设置 DPI 感知失败（可能已被预设）: {e}");
+            log::info!("DPI 感知无需运行时设置（清单已声明 PerMonitorV2）: {e}");
         }
     }
 }

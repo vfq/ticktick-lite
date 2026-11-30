@@ -16,8 +16,9 @@
 
 - **品牌图标**：蓝色圆角方块 + 白色对勾 + 计时圆点；16/24 px 使用简化版；7 个尺寸打包进 ICO
 - **exe 资源**：任务栏与资源管理器显示应用图标；属性页有 `FileDescription` 与 `FileVersion`
-- **PerMonitorV2 DPI 感知**：高缩放下界面不再发虚。实现方式为运行时
-  `SetProcessDpiAwarenessContext`，不走 exe 清单（清单与 rustc 内建的那份冲突，见 [BUG-0005](bugs/BUG-0005-manifest-conflicts-with-rustc.md)）
+- **PerMonitorV2 DPI 感知**：高缩放下界面不再发虚。实际由 rustc 给 msvc 目标的内建清单提供
+  （`dpiAwareness = PerMonitorV2`），自己不必嵌清单——嵌了反而会与它撞车报 `CVT1100`；
+  代码里保留一次运行时兜底调用，见 [BUG-0005](bugs/BUG-0005-manifest-conflicts-with-rustc.md)
 
 ### 变更
 
@@ -34,6 +35,17 @@
   - 窗口 380×620 → **420×700**，行高 34 → 40，设置窗 440×560 → 460×600
 - 新增**深浅色主题**：设置页「外观」可选跟随系统 / 浅色 / 深色，切换即时生效、无需重启；
   设置键 `ui.theme`（旧库缺该键时回落「跟随系统」）
+
+### 修复
+
+- **点任务行即可进入编辑**。设计稿承诺的交互此前只有行尾的 ✎ 按钮能触发；现在点行内
+  任意空白处都打开编辑器，行内按钮与标签 chip 仍走自己的动作（最内层先命中）。
+  实现过程中撞上组件库的硬性约束：`Button` 内部恒定注册 hover 样式，外面再叠
+  gpui 的 `.hover()` 会 panic `hover style already set`（[BUG-0006](bugs/BUG-0006-button-hover-panic.md)）
+- **设置页「主题」三选一不再被裁掉**：「深色」原本被挤出面板，外观区改为上下分层布局，
+  胶囊窄屏下自动换行（[BUG-0007](bugs/BUG-0007-theme-pills-clipped.md)）
+- **DPI 感知日志不再报错**：rustc 给 msvc 目标的内建清单本就声明了 PerMonitorV2，
+  运行时那次调用必然返回「拒绝访问」，日志由 `warn` 降为 `info`（[BUG-0005](bugs/BUG-0005-manifest-conflicts-with-rustc.md) 补充）
 
 ## v0.1.0 — 2026-11-29
 
