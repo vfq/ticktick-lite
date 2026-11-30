@@ -1,6 +1,6 @@
 [package]
 name = "toktok-store"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Toktok 读写层：toasty ORM + 独立 tokio runtime"

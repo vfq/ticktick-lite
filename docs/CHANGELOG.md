@@ -2,7 +2,7 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## v0.2.0 — 未发布
+## v0.2.0 — 2026-11-30
 
 产品更名为 **Toktok**，数据层迁移到 toasty ORM，界面改用 gpui-kit 组件库重建。
 
