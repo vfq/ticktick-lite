@@ -244,7 +244,7 @@
       <label><input type="checkbox" id="cDone"> 显示已完成任务</label>
       <label><input type="checkbox" id="cPomo"> 展开番茄钟浮层（默认收起）</label>
       <label><input type="checkbox" id="cPin" checked> 窗口置顶中</label>
-      <div class="note">任务行：优先级色条 + 圆点双编码；已完成弱化并划掉；截止日期逾期转红；标签 chip 颜色由标签自身颜色派生。</div>
+      <div class="note">任务行：左侧优先级色条（分组头另有圆点 + 名称 + 计数，行内不再重复圆点）；已完成弱化并划掉；截止日期逾期转红；标签 chip 颜色由标签自身颜色派生。</div>
       <h3>交互态</h3>
       <div class="states">
         <span class="chip">默认</span><span class="chip" style="background:var(--bg-hover)">悬停</span>
@@ -395,10 +395,13 @@
     <li><b>列表</b>：虚拟滚动，只渲染可视区内的行；行高必须精确，所以按「有无元信息」两档定高，
       元信息行恒为单行（标签最多 3 个 + <code>+N</code>）。</li>
     <li><b>主题</b>：浅 / 深 / 跟随系统三选一，切换即时生效。</li>
-    <li><b>行内热区</b>：「点行进编辑」只覆盖<b>优先级圆点 + 标题</b>这一段，勾选框、
-      <code>▶</code> <code>✎</code> <code>✕</code>、标签 chip 各走各的动作。
+    <li><b>行内热区</b>：「点行进编辑」只覆盖<b>标题</b>这一块（<code>flex_1</code> 撑满行内剩余宽度，
+      标题短也可点），勾选框、<code>▶</code> <code>✎</code> <code>✕</code>、标签 chip 各走各的动作。
       gpui 的点击向祖先冒泡、<code>stop_propagation</code> 又挡不住，把 on_click 挂整行会让
       勾选完成时连带弹出编辑框（<code>BUG-0008</code>）。元信息行因此不可点开编辑器。</li>
+    <li><b>行内不放优先级圆点</b>：分组头已经用「圆点 + 名称 + 计数」说明优先级，行内再放同色圆点
+      是第三遍重复，且它落在编辑热区里容易被误认为按钮。行级只保留左侧色条
+      （垂直延伸整行，扫视更快）。代价是将来若提供「不分组」视图，需要把它加回来。</li>
   </ul>
 
   <h2>组件与状态清单</h2>

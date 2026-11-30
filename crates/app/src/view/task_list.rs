@@ -208,15 +208,6 @@ fn render_task_row(
         title_el = title_el.line_through();
     }
 
-    // ---- 优先级圆点 ----
-    let prio = task.priority;
-    let prio_dot = div()
-        .w_2()
-        .h_2()
-        .flex_shrink_0()
-        .rounded_full()
-        .bg(tx::priority_color(prio));
-
     // ---- 行内操作 ----
     let edit_id = task.id.clone();
     let del_id = task.id.clone();
@@ -336,17 +327,21 @@ fn render_task_row(
         );
     }
 
+    // 优先级在行上只由一根左侧色条表达：分组头已给出「圆点 + 名称 + 计数」，
+    // 行内再放一个同色圆点属于三重冗余，而且它落在编辑热区里，容易被误读成
+    // 按钮（REQ-0006）。无优先级时色条用普通描边色，不留痕迹。
+    let prio = task.priority;
     let border_color = if prio == toktok_core::Priority::None {
         tx::rgba(tx::BORDER)
     } else {
         tx::priority_color(prio)
     };
 
-    // 点行进编辑（设计稿的交互承诺）。**不能把 on_click 挂在整个行上**：
+    // 点标题进编辑（设计稿的交互承诺）。**不能把 on_click 挂在整个行上**：
     // gpui 的点击会向祖先冒泡，而 `cx.stop_propagation()` 挡不住祖先的
     // on_click（实测：取消删除确认后编辑框还在下面，见 BUG-0008），
     // 于是勾选框、▶ ✎ ✕、标签 chip 全被行级监听连累。
-    // 改成只让「优先级圆点 + 标题」这一段可点，控件根本不在热区内。
+    // 热区因此只覆盖标题这一块（flex_1 撑满行内剩余宽度，标题短也好点）。
     let row_click_id = task.id.clone();
 
     // 高度写死：虚拟列表按同一套数值算偏移，`min_h` 会让实际高度与估算脱节
@@ -372,17 +367,12 @@ fn render_task_row(
                 .child(
                     div()
                         .id(SharedString::from(format!("task-hit-{}", task.id)))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
                         .flex_1()
                         .min_w_0()
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_task_editor(window, cx, Some(row_click_id.clone()));
                         }))
-                        .child(prio_dot)
                         .child(title_el),
                 )
                 .child(actions),
