@@ -1,0 +1,14 @@
+<!-- Toktok 应用图标：圆角方块 + 对勾 + 计时圆点 -->
+<svg viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0.1" y1="0" x2="0.65" y2="1">
+      <stop offset="0" stop-color="#5FA8FF"/>
+      <stop offset="0.55" stop-color="#2F6FE4"/>
+      <stop offset="1" stop-color="#1B47C4"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="256" height="256" rx="60" fill="url(#bg)"/>
+  <path d="M64 136 L102 174 L176 96" fill="none" stroke="#FFFFFF"
+        stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="201" cy="55" r="18" fill="#FFB020"/>
+</svg>

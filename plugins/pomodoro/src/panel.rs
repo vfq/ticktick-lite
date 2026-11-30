@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use ticktick_core::model::{new_id, now_ts};
-use ticktick_core::plugin::AUMID;
-use ticktick_core::{Database, PomodoroConfig, PomodoroKind, PomodoroSession, repo};
+use toktok_core::model::{new_id, now_ts};
+use toktok_core::plugin::AUMID;
+use toktok_core::{Database, PomodoroConfig, PomodoroKind, PomodoroSession, repo};
 
 const COLOR_FOCUS: u32 = 0xE5484D;
 const COLOR_BREAK: u32 = 0x30A46C;
@@ -95,7 +95,7 @@ impl PomodoroPanel {
     fn load_config(db: &Database) -> PomodoroConfig {
         db.connect()
             .ok()
-            .and_then(|conn| ticktick_core::AppSettings::load(&conn).ok())
+            .and_then(|conn| toktok_core::AppSettings::load(&conn).ok())
             .map(|s| s.pomodoro)
             .unwrap_or_default()
             .clamped()
@@ -317,7 +317,7 @@ impl PomodoroPanel {
             .spawn(async move {
                 let result = notify_rust::Notification::new()
                     .app_id(AUMID)
-                    .appname("滴答 Lite")
+                    .appname("Toktok")
                     .summary(&summary)
                     .body(&content)
                     .show();

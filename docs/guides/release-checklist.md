@@ -11,8 +11,8 @@ updated: 2026-11-29
 
 - [ ] `cargo fmt --all -- --check` 通过（本机）
 - [ ] CI `CI` workflow 全绿（`fmt` / `clippy (core)` / `test (core)` / `docs`）
-- [ ] 本机 `cargo check --workspace --all-targets` 与 `cargo check -p ticktick-app --no-default-features` 均 0 error 0 warning（CI 覆盖不到 app/plugin，见 ADR-0002）
-- [ ] 本机 `cargo build --release -p ticktick-app` 产出 `target/release/ticktick.exe`，且能正常启动（gpui 的 Windows 后端在 CI 的 Linux runner 上编不了，**发布包只能本地构建**，见 ADR-0002）
+- [ ] 本机 `cargo check --workspace --all-targets` 与 `cargo check -p toktok-app --no-default-features` 均 0 error 0 warning（CI 覆盖不到 app/plugin，见 ADR-0002）
+- [ ] 本机 `cargo build --release -p toktok-app` 产出 `target/release/toktok.exe`，且能正常启动（gpui 的 Windows 后端在 CI 的 Linux runner 上编不了，**发布包只能本地构建**，见 ADR-0002）
 - [ ] 记录 exe 大小与构建耗时（写进 release notes，便于对比相邻版本有没有异常膨胀）
 - [ ] 无 `TODO` / `dbg!` / `println!` 残留（`rg -n 'dbg!|println!' crates plugins`）
 - [ ] `Cargo.lock` 已提交且与 `Cargo.toml` 一致
@@ -39,7 +39,7 @@ updated: 2026-11-29
 - [ ] 设置窗口：打开 → 关闭 → 再打开（不产生两个窗口），可拖动
 - [ ] 设置改动即时生效：改「显示已完成」主窗立刻变化；改番茄钟时长后下一次 Idle 按新值计
 - [ ] 番茄钟：默认不展开；点标题栏 🍅 展开/收起；收起后计时不断、标题栏显示 `MM:SS`
-- [ ] **系统通知**：番茄钟到点弹出，应用名为「滴答 Lite」（不是「Windows PowerShell」）；关掉 `pomodoro.notify` 后不再弹
+- [ ] **系统通知**：番茄钟到点弹出，应用名为「Toktok」（不是「Windows PowerShell」）；关掉 `pomodoro.notify` 后不再弹
 - [ ] 标签：多选、改色、改名、删除（任务保留）、点击 chip 筛选、筛选条可移除
 - [ ] 新增同名标签报「标签「x」已存在」，不产生重复行
 - [ ] 清单 chip 行在 5 个清单 + 长名下不遮挡
@@ -49,19 +49,19 @@ updated: 2026-11-29
 
 ```bash
 # 1) 本机出二进制
-cargo build --release -p ticktick-app
-sha256sum target/release/ticktick.exe
+cargo build --release -p toktok-app
+sha256sum target/release/toktok.exe
 
 # 2) 打 tag 并上传
 git tag -a v0.x.0 -m "v0.x.0"
 git push origin v0.x.0
-gh release create v0.x.0 target/release/ticktick.exe \
+gh release create v0.x.0 target/release/toktok.exe \
   --title "v0.x.0" --notes-file docs/CHANGELOG.md
 ```
 
 - [ ] tag 与 `Cargo.toml` 的 `version` 一致
 - [ ] release notes 里列出破坏性变更（如导出格式升级）
-- [ ] 上传的是 `target/release/ticktick.exe` 本体，附 SHA256；不要上传整个 `target/`
+- [ ] 上传的是 `target/release/toktok.exe` 本体，附 SHA256；不要上传整个 `target/`
 - [ ] tag 指向的提交其 `CI` run 必须全绿。注意 `ci.yml` 只在 `push: branches: [main]` 触发，
   **tag 本身不会产生新的 run**，所以要在打 tag 前确认 HEAD 那次 run 的结论
 

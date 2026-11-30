@@ -47,6 +47,8 @@ package = "tauri-winrt-notification"
 
 AUMID 常量：`vfq.TickTickLite.Desktop`（≤129 字符、无空格）。
 
+> v0.2.0 更名后改为 `vfq.Toktok.Desktop`，DisplayName 改为 `Toktok`（见 [REQ-0006](../requirements/REQ-0006-rename-toktok-icon.md)）。
+
 理由（依据 `tauri-winrt-notification` 的 `unpackaged_app` 示例）：
 非 MSIX 打包的应用**必须**注册 AUMID，否则：
 

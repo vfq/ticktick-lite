@@ -8,7 +8,7 @@ mod panel;
 
 pub use panel::{PomodoroEvent, PomodoroPanel};
 
-use ticktick_core::Plugin;
+use toktok_core::Plugin;
 
 /// UI 无关的插件契约实现（核心事件钩子入口）。
 pub struct PomodoroPlugin;

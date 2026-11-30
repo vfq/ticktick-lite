@@ -1,4 +1,4 @@
-# 滴答 Lite（TickTick Lite）
+# Toktok（Toktok）
 
 仿 TickTick 的 Windows 桌面悬浮小窗 Todo 应用，使用 **Rust 1.100 + gpui + GPUI Kit（gpui-component）** 构建，数据存储在本地 SQLite。
 
@@ -17,35 +17,35 @@
 
 ## 下载
 
-前往 [Releases](https://github.com/vfq/ticktick-lite/releases) 下载 `ticktick.exe`（Windows 10/11，单文件免安装）。
+前往 [Releases](https://github.com/vfq/ticktick-lite/releases) 下载 `toktok.exe`（Windows 10/11，单文件免安装）。
 
-首次运行会在 `HKCU\SOFTWARE\Classes\AppUserModelId\vfq.TickTickLite.Desktop` 写入应用标识，
-用于让系统通知显示为「滴答 Lite」而不是「Windows PowerShell」。数据落在 `%APPDATA%`，卸载直接删 exe 即可。
+首次运行会在 `HKCU\SOFTWARE\Classes\AppUserModelId\vfq.Toktok.Desktop` 写入应用标识，
+用于让系统通知显示为「Toktok」而不是「Windows PowerShell」。数据落在 `%APPDATA%`，卸载直接删 exe 即可。
 
 ## 构建与运行
 
 前置条件：Windows + Visual Studio Build Tools（C++ 工作负载）+ Windows SDK。Rust 工具链由 `rust-toolchain.toml` 锁定为 **1.100**。
 
 ```bash
-cargo run -p ticktick-app          # 调试运行（首次编译 gpui 约需 10+ 分钟）
+cargo run -p toktok-app          # 调试运行（首次编译 gpui 约需 10+ 分钟）
 cargo build --release              # 发布构建
-cargo test -p ticktick-core        # 数据层单元测试（不依赖 gpui，秒级）
+cargo test -p toktok-core        # 数据层单元测试（不依赖 gpui，秒级）
 cargo check --workspace            # 全工作区编译检查（含 app / 插件）
-cargo check -p ticktick-app --no-default-features   # 无番茄钟插件构建
+cargo check -p toktok-app --no-default-features   # 无番茄钟插件构建
 ```
 
 > 本仓库的 CI 只覆盖**跨平台**部分（`cargo fmt` / core 的 clippy 与测试 / docs 校验），
 > app 与插件依赖 gpui 的 Windows 后端，只能在 Windows 上编译。原因与取舍见
 > [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md)。
 
-数据文件位置：`%APPDATA%\ticktick-lite\TickTickLite\data\data.db`
+数据文件位置：`%APPDATA%\toktok\Toktok\data\data.db`
 
 ## 导出 JSON 格式
 
 ```json
 {
-  "app": "ticktick-lite",
-  "format_version": 2,
+  "app": "toktok",
+  "format_version": 3,
   "exported_at": "2026-11-02T09:30:00+08:00",
   "vault": { "id": "019a1c2e-…", "name": "工作" },
   "task_count": 1,

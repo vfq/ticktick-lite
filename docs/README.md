@@ -1,4 +1,4 @@
-# 滴答 Lite
+# Toktok
 
 Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清单、标签四层（选择 / 管理 / 筛选 / 导出带色）、优先级色标、JSON 导出、番茄钟浮层、独立设置窗口、系统托盘。
 
@@ -23,6 +23,9 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [REQ-0001](requirements/REQ-0001-tag-system.md) | 需求 | 标签系统（选择 / 管理 / 筛选 / 导出） | implemented | `core/{model,repo,db,export}.rs`、`app/view/{overlays,task_list,settings_window}.rs` |
 | [REQ-0002](requirements/REQ-0002-settings-window.md) | 需求 | 独立设置窗口 | implemented | `app/view/settings_window.rs`、`app/settings_store.rs`、`core/settings.rs` |
 | [REQ-0003](requirements/REQ-0003-pomodoro-floating.md) | 需求 | 番茄钟浮层化 + 时长可配 + 系统通知 | implemented | `plugins/pomodoro/panel.rs`、`app/view/{mod,titlebar}.rs` |
+| [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md) | 需求 | 数据层迁移到 toasty ORM，不手写 SQL | in-progress | `crates/store`、`core/model.rs` |
+| [REQ-0005](requirements/REQ-0005-ui-component-redesign.md) | 需求 | 用 gpui-kit 组件库重做界面 | in-progress | `crates/app/view` |
+| [REQ-0006](requirements/REQ-0006-rename-toktok-icon.md) | 需求 | 更名为 Toktok + 品牌图标与 exe 资源 | implemented | `crates/app/{build.rs,assets,tray.rs}` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |
 | [BUG-0003](bugs/BUG-0003-main-window-not-shown.md) | 缺陷 | release 启动后主窗口不显示 | fixed | `app/src/main.rs` |
@@ -34,6 +37,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [ADR-0005](adr/ADR-0005-toast-notification.md) | 决策 | Windows 系统通知走 AUMID 注册 + notify-rust | accepted | `app/platform.rs`、`plugins/pomodoro/panel.rs` |
 | [ADR-0006](adr/ADR-0006-docs-only-in-docs.md) | 决策 | 所有文档一律放 `docs/`，根目录不放 `.md` / `.html` | accepted | 全仓库 |
 | [ADR-0007](adr/ADR-0007-workspace-dependencies.md) | 决策 | 依赖版本与特性统一在根 `Cargo.toml` 管理 | accepted | `Cargo.toml`、各 crate 清单 |
+| [ADR-0008](adr/ADR-0008-layered-store-toasty.md) | 决策 | 显示层 / 读写层分离，读写层用 toasty + 独立 tokio runtime | accepted | `crates/store`、`crates/core` |
 
 ## 根级文档（非 REQ/BUG/ADR）
 

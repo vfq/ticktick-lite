@@ -2,6 +2,27 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v0.2.0 — 未发布
+
+产品更名为 **Toktok**，数据层迁移到 toasty ORM，界面改用 gpui-kit 组件库重建。
+
+### 破坏性变更
+
+- **应用更名**：包名 `ticktick-*` → `toktok-*`，二进制 `ticktick.exe` → `toktok.exe`，AUMID 改为 `vfq.Toktok.Desktop`
+- **数据目录变更**：`%APPDATA%\ticktick-lite\TickTickLite\data\` → `%APPDATA%\toktok\Toktok\data\`。v0.1.0 的数据**不自动迁移**，旧文件留在原处
+- **导出格式升到 `format_version: 3`**：`app` 字段由 `ticktick-lite` 改为 `toktok`，结构不变
+
+### 新增
+
+- **品牌图标**：蓝色圆角方块 + 白色对勾 + 计时圆点；16/24 px 使用简化版；7 个尺寸打包进 ICO
+- **exe 资源**：任务栏与资源管理器显示应用图标；属性页有 `FileDescription` 与 `FileVersion`
+- **PerMonitorV2 DPI 感知**：高缩放下界面不再发虚
+
+### 变更
+
+- 数据层改由 toasty ORM 管理，不再手写 SQL（详见 [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md)）
+- 界面改用 `gpui-kit` 的组件库（Button / Switch / Checkbox / Stepper / Tag / Dialog 等），替换手拼 div（详见 [REQ-0005](requirements/REQ-0005-ui-component-redesign.md)）
+
 ## v0.1.0 — 2026-11-29
 
 首个可发布版本。Windows-only 桌面应用，单文件 `ticktick.exe`，无需安装。

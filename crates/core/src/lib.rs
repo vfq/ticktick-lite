@@ -1,4 +1,4 @@
-//! TickTick Lite 核心库：数据模型、SQLite 持久化、JSON 导出与插件契约。
+//! Toktok 核心库：数据模型、SQLite 持久化、JSON 导出与插件契约。
 //!
 //! 本 crate 不依赖 gpui，可独立、快速地进行单元测试。
 

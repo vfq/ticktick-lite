@@ -1,9 +1,9 @@
 [package]
-name = "ticktick-core"
+name = "toktok-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Core data model, storage and export logic for TickTick Lite"
+description = "Core data model, storage and export logic for Toktok"
 
 # 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]

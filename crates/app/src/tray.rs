@@ -14,27 +14,18 @@ use crate::platform;
 const MENU_ID_SHOW: &str = "tray-show";
 const MENU_ID_QUIT: &str = "tray-quit";
 
-/// 生成 32x32 番茄红圆点托盘图标（RGBA）。
+/// 载入应用图标（32×32 PNG，构建期内嵌，不依赖运行时文件）。
+///
+/// PNG 已是 RGBA（colortype 6），直接交给 tray-icon；解码失败返回 `None`，
+/// 托盘仍会创建，只是没有图标——不能让图标问题阻断整个托盘。
 fn make_icon() -> Option<Icon> {
-    let size = 32u32;
-    let center = (size as f32 - 1.0) / 2.0;
-    let radius = center - 1.0;
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= radius {
-                // 番茄红，边缘 1px 抗锯齿
-                let alpha = ((radius - dist).clamp(0.0, 1.0) * 255.0) as u8;
-                rgba.extend_from_slice(&[0xE5, 0x48, 0x4D, alpha]);
-            } else {
-                rgba.extend_from_slice(&[0, 0, 0, 0]);
-            }
-        }
-    }
-    Icon::from_rgba(rgba, size, size).ok()
+    let bytes = include_bytes!("../assets/icon-32.png");
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes.as_slice()));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let rgba = buf[..info.buffer_size()].to_vec();
+    Icon::from_rgba(rgba, info.width, info.height).ok()
 }
 
 /// 安装托盘并启动事件轮询。窗口句柄用于“显示窗口”时还原。
@@ -51,7 +42,7 @@ pub fn spawn_tray(cx: &mut App, handle: AnyWindowHandle) {
 
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("滴答 Lite")
+        .with_tooltip("Toktok")
         .with_icon(icon)
         .build();
 

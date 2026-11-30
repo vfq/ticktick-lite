@@ -1,22 +1,22 @@
 [package]
-name = "ticktick-app"
+name = "toktok-app"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "TickTick Lite - gpui desktop app shell"
+description = "Toktok - gpui desktop app shell"
 
 [[bin]]
-name = "ticktick"
+name = "toktok"
 path = "src/main.rs"
 
 [features]
 default = ["pomodoro"]
-pomodoro = ["dep:ticktick-plugin-pomodoro"]
+pomodoro = ["dep:toktok-plugin-pomodoro"]
 
 # 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]
-ticktick-core.workspace = true
-ticktick-plugin-pomodoro = { workspace = true, optional = true }
+toktok-core.workspace = true
+toktok-plugin-pomodoro = { workspace = true, optional = true }
 gpui-kit.workspace = true
 anyhow.workspace = true
 serde.workspace = true
@@ -29,3 +29,7 @@ raw-window-handle.workspace = true
 windows.workspace = true
 log.workspace = true
 env_logger.workspace = true
+png.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

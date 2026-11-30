@@ -2,14 +2,14 @@
 
 use std::path::PathBuf;
 
-use ticktick_core::{Database, Result, repo};
+use toktok_core::{Database, Result, repo};
 
-/// 数据库文件位置：`%APPDATA%/ticktick-lite/TickTickLite/data/data.db`
+/// 数据库文件位置：`%APPDATA%/toktok/Toktok/data/data.db`
 pub fn db_path() -> PathBuf {
-    if let Some(dirs) = directories::ProjectDirs::from("com", "ticktick-lite", "TickTickLite") {
+    if let Some(dirs) = directories::ProjectDirs::from("com", "toktok", "Toktok") {
         return dirs.data_dir().join("data.db");
     }
-    PathBuf::from("ticktick-data.db")
+    PathBuf::from("toktok-data.db")
 }
 
 /// 首次启动时创建默认 vault。

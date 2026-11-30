@@ -15,7 +15,7 @@ use windows::core::PCWSTR;
 
 /// 应用的 AppUserModelID。非 MSIX 打包的应用必须注册它，否则系统通知要么
 /// 显示成「Windows PowerShell」（未设 app_id），要么直接发送失败（app_id 未注册）。
-pub const AUMID: &str = "vfq.TickTickLite.Desktop";
+pub const AUMID: &str = "vfq.Toktok.Desktop";
 
 /// 从 gpui 窗口取原生 HWND。
 ///
@@ -102,7 +102,7 @@ pub fn register_aumid() {
             return;
         }
         let name = wide("DisplayName");
-        let value = wide("滴答 Lite");
+        let value = wide("Toktok");
         let bytes: Vec<u8> = value.iter().flat_map(|u| u.to_le_bytes()).collect();
         let set = RegSetValueExW(
             key,

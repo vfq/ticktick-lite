@@ -3,7 +3,7 @@
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use ticktick_core::Priority;
+use toktok_core::Priority;
 
 use crate::theme_ext as tx;
 

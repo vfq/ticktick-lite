@@ -12,16 +12,16 @@ use std::time::Duration;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use ticktick_core::model::{Priority, TaskStatus, now_ts};
-use ticktick_core::repo::{self, NewTask, TaskFilter};
-use ticktick_core::{Database, Tag, Task as CoreTask, Vault};
+use toktok_core::model::{Priority, TaskStatus, now_ts};
+use toktok_core::repo::{self, NewTask, TaskFilter};
+use toktok_core::{Database, Tag, Task as CoreTask, Vault};
 
 use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};
 use crate::theme_ext as tx;
 
 #[cfg(feature = "pomodoro")]
-use ticktick_plugin_pomodoro::{PomodoroEvent, PomodoroPanel};
+use toktok_plugin_pomodoro::{PomodoroEvent, PomodoroPanel};
 
 pub use overlays::Overlay;
 
@@ -504,7 +504,7 @@ impl RootView {
             .find(|v| v.id == vault_id)
             .map(|v| v.name.clone())
             .unwrap_or_else(|| "export".to_string());
-        let default_name = format!("ticktick-{}-已完成.json", vault_name);
+        let default_name = format!("toktok-{}-已完成.json", vault_name);
         let path = rfd::FileDialog::new()
             .set_title("导出已完成任务为 JSON")
             .set_file_name(&default_name)
@@ -516,7 +516,7 @@ impl RootView {
                 .connect()
                 .map_err(|e| e.to_string())
                 .and_then(|conn| -> Result<(), String> {
-                    let json = ticktick_core::export::export_vault_completed_json(&conn, &vault_id)
+                    let json = toktok_core::export::export_vault_completed_json(&conn, &vault_id)
                         .map_err(|e| e.to_string())?;
                     std::fs::write(&path, json).map_err(|e| e.to_string())
                 });

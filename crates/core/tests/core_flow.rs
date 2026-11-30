@@ -1,13 +1,13 @@
 //! 验收测试：建 vault → 建任务 → 打标签 → 完成 → 番茄聚合 → JSON 导出，
 //! 以及标签 CRUD / 筛选 / schema v2 迁移 / 设置读写。
 
-use ticktick_core::Database;
-use ticktick_core::db;
-use ticktick_core::export;
-use ticktick_core::model::{
+use toktok_core::Database;
+use toktok_core::db;
+use toktok_core::export;
+use toktok_core::model::{
     PomodoroKind, PomodoroSession, Priority, TaskStatus, default_tag_color, now_ts, parse_hex_color,
 };
-use ticktick_core::repo::{self, NewTask, TaskEdit, TaskFilter};
+use toktok_core::repo::{self, NewTask, TaskEdit, TaskFilter};
 
 fn temp_db() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().unwrap();
@@ -68,7 +68,7 @@ fn full_flow_vault_task_tag_complete_export() {
 
     // 番茄：一次完整、一次放弃
     let s1 = PomodoroSession {
-        id: ticktick_core::model::new_id(),
+        id: toktok_core::model::new_id(),
         task_id: Some(task.id.clone()),
         kind: PomodoroKind::Focus,
         planned_secs: 1500,
@@ -80,7 +80,7 @@ fn full_flow_vault_task_tag_complete_export() {
     let s2 = PomodoroSession {
         finished: false,
         actual_secs: 300,
-        id: ticktick_core::model::new_id(),
+        id: toktok_core::model::new_id(),
         ..s1.clone()
     };
     repo::insert_pomodoro_session(&conn, &s1).unwrap();
@@ -95,8 +95,8 @@ fn full_flow_vault_task_tag_complete_export() {
 
     let json = export::export_vault_completed_json(&conn, &vault.id).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["app"], "ticktick-lite");
-    assert_eq!(value["format_version"], 2, "导出格式已升到 v2");
+    assert_eq!(value["app"], "toktok");
+    assert_eq!(value["format_version"], 3, "导出格式已升到 v3");
     assert_eq!(value["vault"]["name"], "工作");
     assert_eq!(value["task_count"], 1);
     assert_eq!(value["tasks"][0]["title"], "写季度汇报");
@@ -445,7 +445,7 @@ fn default_tag_color_is_stable_and_palette_bound() {
     // 同名同色：两次调用结果一致，且落在调色板内
     let a = default_tag_color("工作");
     assert_eq!(a, default_tag_color("工作"));
-    assert!(ticktick_core::model::TAG_PALETTE.contains(&parse_hex_color(&a).unwrap()));
+    assert!(toktok_core::model::TAG_PALETTE.contains(&parse_hex_color(&a).unwrap()));
 
     // 不同名未必不同色（8 色必然碰撞），但必须都是合法色
     for name in [
@@ -458,7 +458,7 @@ fn default_tag_color_is_stable_and_palette_bound() {
 
 #[test]
 fn tag_color_hex_falls_back_for_dirty_data() {
-    use ticktick_core::model::Tag;
+    use toktok_core::model::Tag;
     let dirty = Tag {
         id: "x".into(),
         name: "脏数据".into(),

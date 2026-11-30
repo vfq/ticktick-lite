@@ -1,4 +1,4 @@
-//! 滴答 Lite —— 桌面悬浮小窗 Todo 应用
+//! Toktok —— 桌面悬浮小窗 Todo 应用
 //!
 //! 技术栈：Rust + gpui（经 gpui-kit 单一依赖引入）+ SQLite。
 //! 功能：无边框置顶小窗、多 vault 清单、任务标签与优先级颜色、
@@ -13,12 +13,12 @@ mod view;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use ticktick_core::Database;
+use toktok_core::Database;
 
 fn main() {
     env_logger::init();
 
-    // 通知要显示成「滴答 Lite」而不是 PowerShell，必须先把 AUMID 写进注册表
+    // 通知要显示成「Toktok」而不是 PowerShell，必须先把 AUMID 写进注册表
     platform::register_aumid();
 
     let db = Database::new(state::db_path()).expect("无法打开数据库");

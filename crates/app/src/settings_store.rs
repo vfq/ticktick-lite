@@ -6,7 +6,7 @@
 
 use gpui_kit::EventEmitter;
 use gpui_kit::prelude::*;
-use ticktick_core::{AppSettings, Database};
+use toktok_core::{AppSettings, Database};
 
 /// 设置已变更。订阅方通常只需在回调里重读 [`SettingsStore::get`]。
 #[derive(Debug, Clone, Copy)]

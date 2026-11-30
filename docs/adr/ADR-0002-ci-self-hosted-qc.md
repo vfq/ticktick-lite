@@ -15,7 +15,7 @@ related: [ADR-0001]
 两条约束同时存在：
 
 1. **项目是 Windows-only**：`windows` crate 的 `SetWindowPos` / `ShowWindow`、`tray-icon`、
-   `gpui-pre-windows` 都是 Windows 专属；沙箱内的 `ticktick-app` 无法在 Linux 上产出可执行文件。
+   `gpui-pre-windows` 都是 Windows 专属；沙箱内的 `toktok-app` 无法在 Linux 上产出可执行文件。
 2. **GitHub 托管 runner 在该账户上因计费问题无法分配**，因此只能用 self-hosted runner。
 
 `qc-4c4g` 是一台国内腾讯云 Linux 主机（4C4G），已用于其他仓库的重编译任务。
@@ -30,11 +30,11 @@ related: [ADR-0001]
 | job | 命令 | 作用 |
 |---|---|---|
 | `fmt` | `cargo fmt --all -- --check` | 格式门禁（唯一在本机也能跑的一项） |
-| `clippy (core)` | `cargo clippy -p ticktick-core --all-targets --locked -- -D warnings` | core 的静态检查 |
-| `test (core)` | `cargo test -p ticktick-core --locked` | core 的行为验证 |
+| `clippy (core)` | `cargo clippy -p toktok-core --all-targets --locked -- -D warnings` | core 的静态检查 |
+| `test (core)` | `cargo test -p toktok-core --locked` | core 的行为验证 |
 | `docs` | 校验 `docs/**/*.md` 的 front matter 四字段 | 强制文档规范落地 |
 
-选择 `ticktick-core` 而非 `--workspace`，是因为 app/plugin 依赖 `gpui-kit`，
+选择 `toktok-core` 而非 `--workspace`，是因为 app/plugin 依赖 `gpui-kit`，
 其平台后端在 Linux 上虽然能编译，但我们的业务代码里 `RawWindowHandle::Win32` 等
 分支会被 `cfg` 掉，产出的是"能编译但不代表 Windows 结果"的假信号——比不跑更糟。
 
@@ -64,7 +64,7 @@ Windows 报「拒绝访问 (os error 5)」，导致构建莫名失败。此坑�
 意味着 CI 侧**没有任何路径能产出 Windows 二进制**。发布包因此改为在本机构建：
 
 ```bash
-cargo build --release -p ticktick-app   # → target/release/ticktick.exe
+cargo build --release -p toktok-app   # → target/release/toktok.exe
 ```
 
 这不是对「编译走 CI」原则的放弃，而是承认边界：**CI 负责正确性（fmt / clippy / test），

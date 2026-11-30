@@ -44,7 +44,7 @@ jobs:
         run: cargo check --workspace --all-targets
 
       - name: cargo check (no default features)
-        run: cargo check -p ticktick-app --no-default-features
+        run: cargo check -p toktok-app --no-default-features
 
       - name: cargo clippy (workspace)
         # 首轮只收集告警，不阻断；稳定后再改为门禁
@@ -53,12 +53,12 @@ jobs:
 
       - name: cargo build release
         if: inputs.full_build == 'true'
-        run: cargo build --release -p ticktick-app
+        run: cargo build --release -p toktok-app
 
       - name: Upload binary
         if: inputs.full_build == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ticktick-windows-x64
-          path: target/release/ticktick.exe
+          name: toktok-windows-x64
+          path: target/release/toktok.exe
           if-no-files-found: error

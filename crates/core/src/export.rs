@@ -118,8 +118,8 @@ pub fn export_vault_completed(conn: &Connection, vault_id: &str) -> Result<Expor
     }
 
     Ok(ExportFile {
-        app: "ticktick-lite",
-        format_version: 2,
+        app: "toktok",
+        format_version: 3,
         exported_at: format_ts(crate::model::now_ts()),
         vault: ExportVault {
             id: vault.id,

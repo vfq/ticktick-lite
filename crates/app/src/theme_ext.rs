@@ -6,7 +6,7 @@
 //! - 过渡 150ms ease-out，优先级使用「色条 + 分组标题」双编码
 
 use gpui_kit::{Hsla, Rgba, rgb};
-use ticktick_core::Priority;
+use toktok_core::Priority;
 
 // 中性
 pub const BG: u32 = 0xFFFFFF;

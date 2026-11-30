@@ -29,7 +29,7 @@ cargo fmt --all -- --check   # 检查是否已格式化（CI 同款）
 
 ```bash
 cargo check --workspace --all-targets                 # 默认特性（含番茄钟插件）
-cargo check -p ticktick-app --no-default-features     # 关掉 pomodoro feature 的 cfg 分支
+cargo check -p toktok-app --no-default-features     # 关掉 pomodoro feature 的 cfg 分支
 ```
 
 第二条不能省：插件是用 `#[cfg(feature = "pomodoro")]` 装配的，关掉特性后
@@ -41,8 +41,8 @@ CI（只跑 core）永远覆盖不到。历史上这里最容易留下 `unused_m
 ## 本机打发布包
 
 ```bash
-cargo build --release -p ticktick-app
-# 产物：target/release/ticktick.exe（单文件，运行时不需要任何附带 DLL）
+cargo build --release -p toktok-app
+# 产物：target/release/toktok.exe（单文件，运行时不需要任何附带 DLL）
 ```
 
 发布 profile 定义在根 `Cargo.toml`：
@@ -60,8 +60,8 @@ cargo build --release -p ticktick-app
 自检：
 
 ```bash
-ls -lh target/release/ticktick.exe
-./target/release/ticktick.exe        # 应正常出窗，无控制台报错
+ls -lh target/release/toktok.exe
+./target/release/toktok.exe        # 应正常出窗，无控制台报错
 ```
 
 ## 通过 CI 获取构建产物（可选）
@@ -81,7 +81,7 @@ ls -lh target/release/ticktick.exe
 ## 数据文件位置
 
 ```
-%APPDATA%\ticktick-lite\TickTickLite\data\data.db
+%APPDATA%\toktok\Toktok\data\data.db
 ```
 
 - 使用 WAL 模式，因此同目录会有 `data.db-wal` / `data.db-shm`，三者需一起备份

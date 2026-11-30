@@ -6,7 +6,7 @@
 
 - ✅ 允许：`cargo fmt --all`、`cargo fmt --all -- --check`
 - ⚠️ 受限：`cargo check` —— **仅在阶段验收时执行一次**，由人工确认，不产出二进制
-- ⚠️ 受限：`cargo build --release -p ticktick-app` —— **仅打发布包时执行**，由人工确认；
+- ⚠️ 受限：`cargo build --release -p toktok-app` —— **仅打发布包时执行**，由人工确认；
   CI 侧没有可用 Windows runner，发布二进制只能本机出（`windows-check.yml` 的托管 runner 长挂 queued）
 - ❌ 禁止：`cargo build`（debug）、`cargo run`、`cargo test`、`cargo clippy`（这些一律走 CI）
 

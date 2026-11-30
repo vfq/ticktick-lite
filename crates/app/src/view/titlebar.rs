@@ -40,7 +40,7 @@ pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<R
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tx::rgba(tx::TEXT))
-                        .child("滴答 Lite"),
+                        .child("Toktok"),
                 ),
         );
 

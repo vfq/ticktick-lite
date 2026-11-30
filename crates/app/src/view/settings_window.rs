@@ -9,9 +9,9 @@
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use ticktick_core::Database;
-use ticktick_core::model::{TAG_PALETTE, color_to_hex};
-use ticktick_core::repo::{self, TagCount};
+use toktok_core::Database;
+use toktok_core::model::{TAG_PALETTE, color_to_hex};
+use toktok_core::repo::{self, TagCount};
 
 use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};

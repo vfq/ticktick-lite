@@ -41,11 +41,11 @@ related: [ADR-0001]
 ### 例外：`optional`
 
 Cargo 不允许在 `[workspace.dependencies]` 里声明 `optional`（它属于「使用方式」而非「依赖定义」）。
-因此 `ticktick-plugin-pomodoro` 的 optional 标记留在使用的 crate 里：
+因此 `toktok-plugin-pomodoro` 的 optional 标记留在使用的 crate 里：
 
 ```toml
 # crates/app/Cargo.toml
-ticktick-plugin-pomodoro = { workspace = true, optional = true }
+toktok-plugin-pomodoro = { workspace = true, optional = true }
 ```
 
 `features` 则支持两层叠加：workspace 声明的 features 自动继承，使用处可再追加。
@@ -69,7 +69,7 @@ notify-rust = "=4.18.2"
 
 ```bash
 cargo check --workspace --all-targets              # 4m41s，0 error 0 warning
-cargo check -p ticktick-app --no-default-features  # 1m46s，0 error 0 warning
+cargo check -p toktok-app --no-default-features  # 1m46s，0 error 0 warning
 git diff --stat Cargo.lock                         # 无输出
 ```
 

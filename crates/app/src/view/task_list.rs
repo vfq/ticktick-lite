@@ -2,7 +2,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use ticktick_core::{Task as CoreTask, TaskStatus, repo};
+use toktok_core::{Task as CoreTask, TaskStatus, repo};
 
 use crate::theme_ext as tx;
 
@@ -208,7 +208,7 @@ fn render_task_row(
         );
     }
 
-    let border_color = if prio == ticktick_core::Priority::None {
+    let border_color = if prio == toktok_core::Priority::None {
         tx::rgba(tx::BORDER)
     } else {
         tx::priority_color(prio)
