@@ -742,10 +742,12 @@ pub(crate) async fn focus_totals(
     .map_err(db_err)?;
     let mut out: HashMap<String, i64> = HashMap::new();
     for r in rows {
-        if r.kind == PomodoroKind::Focus.as_str() && r.finished {
-            if let Some(task_id) = r.task_id {
-                *out.entry(task_id).or_insert(0) += r.actual_secs;
-            }
+        // 只累计「完整完成的专注段」；休息段与中途放弃不计入
+        if r.kind != PomodoroKind::Focus.as_str() || !r.finished {
+            continue;
+        }
+        if let Some(task_id) = r.task_id {
+            *out.entry(task_id).or_insert(0) += r.actual_secs;
         }
     }
     Ok(out)
