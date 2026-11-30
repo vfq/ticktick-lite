@@ -2,7 +2,7 @@
 id: GUIDE-0003
 title: 发布检查清单
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # 发布检查清单
@@ -43,7 +43,7 @@ updated: 2026-11-29
 - [ ] 标签：多选、改色、改名、删除（任务保留）、点击 chip 筛选、筛选条可移除
 - [ ] 新增同名标签报「标签「x」已存在」，不产生重复行
 - [ ] 清单 chip 行在 5 个清单 + 长名下不遮挡
-- [ ] 导出 JSON：选 vault → 选路径 → 文件可解析，`format_version == 2` 且 `tags[].color` 为 `#RRGGBB`
+- [ ] 导出 JSON：选 vault → 选路径 → 文件可解析，`format_version == 3` 且 `tags[].color` 为 `#RRGGBB`
 
 ## 5. 发布
 
@@ -70,6 +70,7 @@ gh release create v0.x.0 target/release/toktok.exe \
 | 版本 | 日期 | 提交 | exe 大小 | SHA256（前 16 位） | CI run |
 |---|---|---|---|---|---|
 | v0.1.0 | 2026-11-29 | `6852da1` | 24.0 MB | `f53fd85095a236b6` | `46230246231`（4/4 绿） |
+| v0.2.0 | 2026-11-30 | `c0afb1a` | 29.4 MB | `ba5942e73d03ea9b` | `46449743821`（4/4 绿） |
 
 发布包与提交的对应关系靠这张表追溯：`gh release view <tag>` 看资产，
 再用 `sha256sum` 对比本机产物，即可确认上传的二进制确实来自该提交。
