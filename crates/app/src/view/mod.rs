@@ -15,8 +15,11 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::VirtualListScrollHandle;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tag::Tag as TagChip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use toktok_core::export::to_json;
@@ -63,6 +66,18 @@ pub struct RootView {
     /// 这一份结果已经过期，直接丢弃——否则慢查询会覆盖新数据。
     data_gen: u64,
     pub(crate) quick_add: Entity<InputState>,
+    /// 快速添加时选定的清单。`None` = 跟随当前清单筛选（无筛选则取第一个）
+    pub(crate) quick_vault: Option<String>,
+    /// 快速添加时选定的标签名。创建后清空，清单选择保留
+    pub(crate) quick_tags: Vec<String>,
+    /// 附加行是否该展开 = `quick_hover || quick_focus`。
+    ///
+    /// 不能只用焦点判断：点 chip 会让输入框失焦，若失焦即收起，chip 会在
+    /// `mouse_down` 与 `mouse_up` 之间从元素树上消失，`mouse_up` 找不到目标，
+    /// 点击永远不生效（实测：点一下 chip 整行消失，标签没选上）。
+    /// 鼠标悬停是稳定的信号——点 chip 时鼠标一定在区域内。
+    quick_hover: bool,
+    quick_focus: bool,
     /// 虚拟列表的滚动位置：必须跨帧持有，否则每次 render 都会回到顶部
     pub(crate) task_scroll: VirtualListScrollHandle,
     pub(crate) toast: Option<(String, ToastKind)>,
@@ -85,8 +100,18 @@ impl RootView {
         let mut subs: Vec<Subscription> = Vec::new();
         subs.push(
             cx.subscribe_in(&quick_add, window, |this, _input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.quick_add_task(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } => this.quick_add_task(window, cx),
+                    // 焦点进出决定「清单 / 标签」附加行是否展开
+                    InputEvent::Focus => {
+                        this.quick_focus = true;
+                        cx.notify();
+                    }
+                    InputEvent::Blur => {
+                        this.quick_focus = false;
+                        cx.notify();
+                    }
+                    InputEvent::Change => {}
                 }
             }),
         );
@@ -146,6 +171,10 @@ impl RootView {
             filter_tags: Vec::new(),
             data_gen: 0,
             quick_add,
+            quick_vault: None,
+            quick_tags: Vec::new(),
+            quick_hover: false,
+            quick_focus: false,
             task_scroll: VirtualListScrollHandle::new(),
             toast: None,
             _toast_task: None,
@@ -296,6 +325,12 @@ impl RootView {
                         {
                             this.filter_vault = None;
                         }
+                        // 附加行选中的清单同理，被删就退回「跟随筛选」
+                        if let Some(qid) = &this.quick_vault
+                            && !this.vaults.iter().any(|v| &v.id == qid)
+                        {
+                            this.quick_vault = None;
+                        }
                         this.rows = task_list::build_rows(&this.tasks, &this.focus_totals);
                     }
                     Err(e) => log::error!("刷新列表失败: {e}"),
@@ -311,11 +346,14 @@ impl RootView {
         if title.is_empty() {
             return;
         }
+        // 落点优先级：附加行显式选的清单 > 当前清单筛选 > 第一个清单
         let vault_id = self
-            .filter_vault
+            .quick_vault
             .clone()
+            .or_else(|| self.filter_vault.clone())
             .or_else(|| self.vaults.first().map(|v| v.id.clone()));
         let Some(vault_id) = vault_id else { return };
+        let tag_names = self.quick_tags.clone();
 
         self.submit(
             cx,
@@ -327,7 +365,7 @@ impl RootView {
                         note: None,
                         priority: Priority::None,
                         due_at: None,
-                        tag_names: vec![],
+                        tag_names,
                     })
                     .await
             },
@@ -338,8 +376,11 @@ impl RootView {
                 this.reload(cx);
             },
         );
+        // 清单保留（连续录入多半落在同一处），标签清空以免下一任务被误打标
+        self.quick_tags.clear();
         self.quick_add
             .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
     }
 
     pub(crate) fn show_toast(&mut self, msg: String, kind: ToastKind, cx: &mut Context<Self>) {
@@ -568,6 +609,9 @@ impl RootView {
         if self.filter_vault.as_deref() == Some(id.as_str()) {
             self.filter_vault = None;
         }
+        if self.quick_vault.as_deref() == Some(id.as_str()) {
+            self.quick_vault = None;
+        }
         self.submit(
             cx,
             move |store| async move { store.delete_vault(id).await },
@@ -604,6 +648,98 @@ impl RootView {
     // 主区域
     // ------------------------------------------------------------------
 
+    /// 快速添加的「清单 / 标签」附加行，只在输入框聚焦时出现（REQ-0008）。
+    ///
+    /// 这里选的是**新任务将要落到哪里、带哪些标签**，与左侧清单栏的「筛选」
+    /// 是两件事，所以 chip 的选中态独立于 `filter_vault` / `filter_tags`；
+    /// 只有用户没显式选过清单时（`quick_vault == None`）才跟随当前筛选。
+    ///
+    /// 点 chip 会让输入框失焦，若不把焦点还回去，附加行会在同一帧收起，
+    /// 表现为「点一下 chip 就整行消失」。所以每次点完都重新聚焦输入框。
+    fn render_quick_picker(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let effective_vault = self
+            .quick_vault
+            .clone()
+            .or_else(|| self.filter_vault.clone())
+            .or_else(|| self.vaults.first().map(|v| v.id.clone()));
+
+        let mut row = div()
+            .id("quick-picker")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .overflow_x_scroll();
+
+        for vault in &self.vaults {
+            let id = vault.id.clone();
+            let selected = effective_vault.as_deref() == Some(vault.id.as_str());
+            let chip = Button::new(SharedString::from(format!("quick-vault-{}", vault.id)))
+                .label(vault.name.clone())
+                .xsmall()
+                .rounded(px(999.0))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // 再点已选中的就回到「跟随筛选」
+                    this.quick_vault = if selected { None } else { Some(id.clone()) };
+                    this.quick_add
+                        .update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                }));
+            row = row.child(if selected {
+                chip.primary()
+            } else {
+                chip.ghost()
+            });
+        }
+
+        if !self.all_tags.is_empty() && !self.vaults.is_empty() {
+            row = row.child(
+                div()
+                    .w(px(1.0))
+                    .h(px(12.0))
+                    .flex_shrink_0()
+                    .bg(tx::rgba(tx::BORDER)),
+            );
+        }
+
+        for tag in &self.all_tags {
+            let name = tag.name.clone();
+            let picked = self.quick_tags.iter().any(|n| n == &tag.name);
+            // 未选中用中性灰：这里不承载标签色，选中才亮起来（与编辑器一致）
+            let (bg, fg, border) = if picked {
+                tx::tag_chip_colors(tag.color_hex())
+            } else {
+                tx::tag_chip_colors(tx::TEXT_MUTED)
+            };
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("quick-tag-{}", tag.id)))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        match this.quick_tags.iter().position(|n| n == &name) {
+                            Some(pos) => {
+                                this.quick_tags.remove(pos);
+                            }
+                            None => this.quick_tags.push(name.clone()),
+                        }
+                        this.quick_add
+                            .update(cx, |state, cx| state.focus(window, cx));
+                        cx.notify();
+                    }))
+                    .child(
+                        TagChip::custom(bg, fg, border)
+                            .rounded_full()
+                            .xsmall()
+                            .child(tag.name.clone()),
+                    ),
+            );
+        }
+
+        row
+    }
+
     fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let total = self.tasks.len();
         let show_completed = self.settings.read(cx).get().show_completed;
@@ -613,18 +749,33 @@ impl RootView {
             "显示已完成"
         };
 
+        // 输入框聚焦或鼠标停在快速添加区时才展开「清单 / 标签」附加行，
+        // 不输入时把这 ~30px 还给列表
+        let mut add_box = div()
+            .id("quick-add-box")
+            .p_2()
+            .border_b_1()
+            .border_color(tx::rgba(tx::BORDER))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.quick_hover != *hovered {
+                    this.quick_hover = *hovered;
+                    cx.notify();
+                }
+            }))
+            .child(Input::new(&self.quick_add).w_full());
+        if self.quick_hover || self.quick_focus {
+            add_box = add_box.child(self.render_quick_picker(cx));
+        }
+
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(
-                div()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(tx::rgba(tx::BORDER))
-                    .child(Input::new(&self.quick_add).w_full()),
-            )
+            .child(add_box)
             .child(
                 div()
                     .flex()

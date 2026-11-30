@@ -33,6 +33,8 @@ pub fn render_vault_bar(view: &RootView, cx: &mut Context<RootView>) -> Div {
             view.filter_vault.is_none(),
             cx.listener(|this, _, _, cx| {
                 this.filter_vault = None;
+                // 切换筛选时附加行的清单选择退回「跟随筛选」
+                this.quick_vault = None;
                 this.reload(cx);
             }),
         ));
@@ -48,6 +50,7 @@ pub fn render_vault_bar(view: &RootView, cx: &mut Context<RootView>) -> Div {
             selected,
             cx.listener(move |this: &mut RootView, _, _, cx| {
                 this.filter_vault = Some(id.clone());
+                this.quick_vault = None;
                 this.reload(cx);
             }),
         ));
