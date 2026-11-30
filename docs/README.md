@@ -24,7 +24,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [REQ-0002](requirements/REQ-0002-settings-window.md) | 需求 | 独立设置窗口 | implemented | `app/view/settings_window.rs`、`app/settings_store.rs`、`core/settings.rs` |
 | [REQ-0003](requirements/REQ-0003-pomodoro-floating.md) | 需求 | 番茄钟浮层化 + 时长可配 + 系统通知 | implemented | `plugins/pomodoro/panel.rs`、`app/view/{mod,titlebar}.rs` |
 | [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md) | 需求 | 数据层迁移到 toasty ORM，不手写 SQL | implemented | `crates/store`、`core/{model,settings,export}.rs` |
-| [REQ-0005](requirements/REQ-0005-ui-component-redesign.md) | 需求 | 用 gpui-kit 组件库重做界面 | in-progress | `crates/app/view` |
+| [REQ-0005](requirements/REQ-0005-ui-component-redesign.md) | 需求 | 用 gpui-kit 组件库重做界面 + 虚拟列表 + 深浅色主题 | in-progress | `crates/app/view/{dialogs,task_list,settings_window}.rs`、`theme_ext.rs` |
 | [REQ-0006](requirements/REQ-0006-rename-toktok-icon.md) | 需求 | 更名为 Toktok + 品牌图标与 exe 资源 | implemented | `crates/app/{build.rs,assets,tray.rs}` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |

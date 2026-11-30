@@ -1,6 +1,11 @@
-//! 根视图：标题栏 + 侧栏 + 任务区 + 番茄钟插件区 + 覆盖层。
+//! 根视图：标题栏 + 清单栏 + 任务区 + 番茄钟浮层。
+//!
+//! 显示层约定（ADR-0008）：
+//! - UI 线程不做任何 IO，读写全部经 [`RootView::submit`] 转到后台 tokio；
+//! - 列表用虚拟滚动，只渲染可视区内的行（REQ-0005 AC-5）；
+//! - 弹层一律走组件库的 `Dialog` / `AlertDialog`（[`dialogs`]）。
 
-mod overlays;
+mod dialogs;
 mod settings_window;
 mod sidebar;
 mod task_list;
@@ -10,6 +15,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
 
+use gpui_kit::component::VirtualListScrollHandle;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -22,14 +28,13 @@ use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};
 use crate::theme_ext as tx;
 
+use dialogs::TaskFormData;
+
 #[cfg(feature = "pomodoro")]
 use toktok_plugin_pomodoro::{PomodoroEvent, PomodoroPanel};
 
-pub use overlays::Overlay;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
-    #[allow(dead_code)] // 无插件构建下暂未使用，保留供后续提示类型扩展
     Info,
     Error,
 }
@@ -45,6 +50,9 @@ pub struct RootView {
     /// 全部标签（编辑器可选列表 + 筛选条显示名字），随 reload 刷新
     pub(crate) all_tags: Vec<Tag>,
     pub(crate) tasks: Vec<CoreTask>,
+    /// 任务列表的扁平化视图（优先级分组头 + 任务行）。虚拟列表按它取索引，
+    /// 高度也由它决定，所以必须与 `tasks` 同源更新。
+    pub(crate) rows: Vec<task_list::TaskRow>,
     pub(crate) focus_totals: HashMap<String, i64>,
     pub(crate) vault_counts: HashMap<String, i64>,
     pub(crate) total_active: i64,
@@ -55,9 +63,8 @@ pub struct RootView {
     /// 这一份结果已经过期，直接丢弃——否则慢查询会覆盖新数据。
     data_gen: u64,
     pub(crate) quick_add: Entity<InputState>,
-    pub(crate) overlay: Option<Overlay>,
-    /// 任务编辑器里标签输入框的订阅（关层即释放，避免多次开层累积）
-    editor_tag_sub: Option<Subscription>,
+    /// 虚拟列表的滚动位置：必须跨帧持有，否则每次 render 都会回到顶部
+    pub(crate) task_scroll: VirtualListScrollHandle,
     pub(crate) toast: Option<(String, ToastKind)>,
     _toast_task: Option<Task<()>>,
     #[cfg(feature = "pomodoro")]
@@ -84,19 +91,21 @@ impl RootView {
             }),
         );
 
-        // 设置变更（无论来自设置窗还是本窗）立刻生效：置顶跟随、列表跟随、番茄钟时长跟随
+        // 设置变更（无论来自设置窗还是本窗）立刻生效：主题、置顶、列表、番茄钟时长
         subs.push(cx.subscribe_in(
             &settings,
             window,
             |this, _store, _event: &SettingsChanged, window, cx| {
-                let topmost = this.settings.read(cx).get().topmost;
-                platform::set_topmost(window, topmost);
+                let s = this.settings.read(cx).get();
+                tx::apply(s.theme, Some(&mut *window), cx);
+                platform::set_topmost(window, s.topmost);
                 this.sync_pomodoro_config(cx);
                 this.reload(cx);
             },
         ));
 
         let initial_topmost = settings.read(cx).get().topmost;
+        let initial_theme = settings.read(cx).get().theme;
 
         #[cfg(feature = "pomodoro")]
         let pomodoro = {
@@ -129,6 +138,7 @@ impl RootView {
             vaults: Vec::new(),
             all_tags: Vec::new(),
             tasks: Vec::new(),
+            rows: Vec::new(),
             focus_totals: HashMap::new(),
             vault_counts: HashMap::new(),
             total_active: 0,
@@ -136,15 +146,15 @@ impl RootView {
             filter_tags: Vec::new(),
             data_gen: 0,
             quick_add,
-            overlay: None,
-            editor_tag_sub: None,
+            task_scroll: VirtualListScrollHandle::new(),
             toast: None,
             _toast_task: None,
             #[cfg(feature = "pomodoro")]
             pomodoro,
             _subs: subs,
         };
-        // 启动时把数据库里的置顶偏好真正应用到窗口上
+        // 启动时把数据库里的偏好真正应用到窗口上
+        tx::apply(initial_theme, Some(window), cx);
         platform::set_topmost(window, initial_topmost);
         view.sync_pomodoro_config(cx);
         view.reload(cx);
@@ -286,6 +296,7 @@ impl RootView {
                         {
                             this.filter_vault = None;
                         }
+                        this.rows = task_list::build_rows(&this.tasks, &this.focus_totals);
                     }
                     Err(e) => log::error!("刷新列表失败: {e}"),
                 }
@@ -343,100 +354,53 @@ impl RootView {
         }));
     }
 
-    pub(crate) fn close_overlay(&mut self, cx: &mut Context<Self>) {
-        self.overlay = None;
-        self.editor_tag_sub = None;
-        cx.notify();
-    }
-
     // ------------------------------------------------------------------
-    // 覆盖层打开入口
+    // 对话框入口
     // ------------------------------------------------------------------
 
-    /// 打开任务编辑器。编辑既有任务时先异步取回来，再建输入框——输入框的初始值
-    /// 必须在创建时就填好，否则会先闪出空标题。
+    /// 打开任务编辑器。编辑既有任务时先异步取回来再开层——表单要在创建时
+    /// 就把输入框填好，否则会先闪一下空标题。
     pub(crate) fn open_task_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         task_id: Option<String>,
     ) {
-        let Some(id) = task_id else {
-            self.build_task_editor(window, cx, None, None);
-            return;
-        };
-        self.submit_in(
-            window,
-            cx,
-            move |store| async move { store.get_task(id).await },
-            |this, result, window, cx| match result {
-                Ok(task) => {
-                    let id = task.id.clone();
-                    this.build_task_editor(window, cx, Some(id), Some(task));
-                }
-                Err(e) => this.show_toast(format!("读取任务失败: {e}"), ToastKind::Error, cx),
-            },
-        );
-    }
+        let owner = cx.entity().downgrade();
+        let vaults = self.vaults.clone();
+        let all_tags = self.all_tags.clone();
+        let default_vault = self
+            .filter_vault
+            .clone()
+            .or_else(|| self.vaults.first().map(|v| v.id.clone()))
+            .unwrap_or_default();
 
-    fn build_task_editor(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        task_id: Option<String>,
-        existing: Option<CoreTask>,
-    ) {
-        let (title_v, note_v, selected_tags, due_v, priority, vault_id) = match &existing {
-            Some(t) => (
-                t.title.clone(),
-                t.note.clone().unwrap_or_default(),
-                t.tags.iter().map(|g| g.name.clone()).collect::<Vec<_>>(),
-                t.due_at.map(format_date).unwrap_or_default(),
-                t.priority,
-                t.vault_id.clone(),
-            ),
-            None => (
-                String::new(),
-                String::new(),
-                Vec::new(),
-                String::new(),
-                Priority::None,
-                self.filter_vault
-                    .clone()
-                    .or_else(|| self.vaults.first().map(|v| v.id.clone()))
-                    .unwrap_or_default(),
-            ),
-        };
-        let title = cx.new(|cx| InputState::new(window, cx).placeholder("任务标题"));
-        title.update(cx, |s, cx| s.set_value(title_v, window, cx));
-        let note = cx.new(|cx| InputState::new(window, cx).placeholder("备注（可选）"));
-        note.update(cx, |s, cx| s.set_value(note_v, window, cx));
-        let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("新建标签，回车添加"));
-        let due =
-            cx.new(|cx| InputState::new(window, cx).placeholder("截止日期 YYYY-MM-DD（可选）"));
-        due.update(cx, |s, cx| s.set_value(due_v, window, cx));
-
-        // 标签输入框的回车只在编辑器打开期间有效，订阅随覆盖层一起释放
-        self.editor_tag_sub =
-            Some(
-                cx.subscribe_in(&tag_input, window, |this, _input, event, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.add_editor_tag(window, cx);
-                    }
-                }),
-            );
-
-        self.overlay = Some(Overlay::TaskEditor {
-            task_id,
-            title,
-            note,
-            tag_input,
-            selected_tags,
-            due,
-            priority,
-            vault_id,
-        });
-        cx.notify();
+        match task_id {
+            None => {
+                dialogs::open_task_editor(window, cx, owner, None, vaults, all_tags, default_vault)
+            }
+            Some(id) => {
+                self.submit_in(
+                    window,
+                    cx,
+                    move |store| async move { store.get_task(id).await },
+                    move |this, result, window, cx| match result {
+                        Ok(task) => dialogs::open_task_editor(
+                            window,
+                            cx,
+                            owner,
+                            Some(task),
+                            vaults,
+                            all_tags,
+                            default_vault,
+                        ),
+                        Err(e) => {
+                            this.show_toast(format!("读取任务失败: {e}"), ToastKind::Error, cx)
+                        }
+                    },
+                );
+            }
+        }
     }
 
     pub(crate) fn open_vault_editor(
@@ -445,183 +409,128 @@ impl RootView {
         cx: &mut Context<Self>,
         vault_id: Option<String>,
     ) {
-        let name_v = vault_id
+        let initial = vault_id
             .as_ref()
             .and_then(|id| self.vaults.iter().find(|v| &v.id == id))
             .map(|v| v.name.clone())
             .unwrap_or_default();
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("清单名称"));
-        name.update(cx, |s, cx| s.set_value(name_v, window, cx));
-        self.overlay = Some(Overlay::VaultEditor { vault_id, name });
-        cx.notify();
+        let owner = cx.entity().downgrade();
+        dialogs::open_vault_editor(window, cx, owner, vault_id, initial);
     }
 
-    pub(crate) fn open_export(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let vault_id = self
             .filter_vault
             .clone()
             .or_else(|| self.vaults.first().map(|v| v.id.clone()));
-        self.overlay = Some(Overlay::Export {
-            vault_id,
-            message: None,
-        });
-        cx.notify();
+        let owner = cx.entity().downgrade();
+        dialogs::open_export(window, cx, owner, self.vaults.clone(), vault_id);
     }
 
     pub(crate) fn open_confirm_delete_task(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         id: String,
         title: String,
     ) {
-        self.overlay = Some(Overlay::ConfirmDeleteTask { id, title });
-        cx.notify();
+        let owner = cx.entity().downgrade();
+        dialogs::confirm_delete_task(window, cx, owner, id, title);
     }
 
     pub(crate) fn open_confirm_delete_vault(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         id: String,
         name: String,
     ) {
-        self.overlay = Some(Overlay::ConfirmDeleteVault { id, name });
-        cx.notify();
+        let owner = cx.entity().downgrade();
+        dialogs::confirm_delete_vault(window, cx, owner, id, name);
     }
 
     // ------------------------------------------------------------------
-    // 覆盖层动作
+    // 对话框动作（由表单实体回调）
     // ------------------------------------------------------------------
 
-    pub(crate) fn save_task_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::TaskEditor {
-            task_id,
-            title,
-            note,
-            selected_tags,
-            due,
-            priority,
-            vault_id,
-            ..
-        }) = &self.overlay
-        else {
-            return;
-        };
-        let title_text = title.read(cx).value().to_string().trim().to_string();
-        let note_text = note.read(cx).value().to_string().trim().to_string();
-        let tag_names: Vec<String> = selected_tags.clone();
-        let due_text = due.read(cx).value().to_string();
-        let priority = *priority;
-        let vault_id = vault_id.clone();
-        let task_id = task_id.clone();
-
-        if title_text.is_empty() {
-            self.show_toast("标题不能为空".to_string(), ToastKind::Error, cx);
-            return;
-        }
-        let due_at = match parse_due(&due_text) {
-            Ok(v) => v,
-            Err(msg) => {
-                self.show_toast(msg, ToastKind::Error, cx);
-                return;
-            }
-        };
-
-        let note = if note_text.is_empty() {
-            None
-        } else {
-            Some(note_text)
-        };
+    /// 保存任务表单。`task_id` 有值即更新，否则新建。
+    pub(crate) fn save_task_form(&mut self, data: TaskFormData, cx: &mut Context<Self>) {
         self.submit(
             cx,
             move |store| async move {
-                match task_id {
+                match data.task_id {
                     Some(id) => store
                         .update_task(
                             id,
                             TaskEdit {
-                                title: title_text,
-                                note,
-                                priority,
-                                due_at,
-                                vault_id,
-                                tag_names,
+                                title: data.title,
+                                note: data.note,
+                                priority: data.priority,
+                                due_at: data.due_at,
+                                vault_id: data.vault_id,
+                                tag_names: data.tag_names,
                             },
                         )
                         .await
                         .map(|_| ()),
                     None => store
                         .create_task(NewTask {
-                            vault_id,
-                            title: title_text,
-                            note,
-                            priority,
-                            due_at,
-                            tag_names,
+                            vault_id: data.vault_id,
+                            title: data.title,
+                            note: data.note,
+                            priority: data.priority,
+                            due_at: data.due_at,
+                            tag_names: data.tag_names,
                         })
                         .await
                         .map(|_| ()),
                 }
             },
             |this, result, cx| match result {
-                Ok(()) => {
-                    this.overlay = None;
-                    this.editor_tag_sub = None;
-                    this.reload(cx);
-                }
+                Ok(()) => this.reload(cx),
                 Err(e) => this.show_toast(format!("保存失败: {e}"), ToastKind::Error, cx),
             },
         );
     }
 
-    pub(crate) fn save_vault_editor(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::VaultEditor { vault_id, name }) = &self.overlay else {
-            return;
-        };
-        let name_text = name.read(cx).value().to_string().trim().to_string();
-        let vault_id = vault_id.clone();
-        if name_text.is_empty() {
-            self.show_toast("名称不能为空".to_string(), ToastKind::Error, cx);
-            return;
-        }
+    pub(crate) fn save_vault_form(
+        &mut self,
+        vault_id: Option<String>,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
         self.submit(
             cx,
             move |store| async move {
                 match vault_id {
-                    Some(id) => store.rename_vault(id, name_text).await,
-                    None => store.create_vault(name_text, None).await.map(|_| ()),
+                    Some(id) => store.rename_vault(id, name).await,
+                    None => store.create_vault(name, None).await.map(|_| ()),
                 }
             },
             |this, result, cx| match result {
-                Ok(()) => {
-                    this.overlay = None;
-                    this.reload(cx);
-                }
+                Ok(()) => this.reload(cx),
                 Err(e) => this.show_toast(format!("保存失败: {e}"), ToastKind::Error, cx),
             },
         );
     }
 
-    pub(crate) fn do_export(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::Export { vault_id, .. }) = &self.overlay else {
-            return;
-        };
-        let Some(vault_id) = vault_id.clone() else {
-            self.set_export_message("请先选择要导出的清单".to_string(), true, cx);
-            return;
-        };
+    /// 选保存位置（阻塞的文件对话框，必须在 UI 线程）→ 后台导出 → toast 报结果。
+    pub(crate) fn export_vault(&mut self, vault_id: String, cx: &mut Context<Self>) {
         let vault_name = self
             .vaults
             .iter()
             .find(|v| v.id == vault_id)
             .map(|v| v.name.clone())
             .unwrap_or_else(|| "export".to_string());
-        let default_name = format!("toktok-{}-已完成.json", vault_name);
-        let path = rfd::FileDialog::new()
+        let default_name = format!("toktok-{vault_name}-已完成.json");
+        let Some(path) = rfd::FileDialog::new()
             .set_title("导出已完成任务为 JSON")
             .set_file_name(&default_name)
             .add_filter("JSON", &["json"])
-            .save_file();
-        let Some(path) = path else { return };
+            .save_file()
+        else {
+            return;
+        };
         let shown = path.display().to_string();
         self.submit(
             cx,
@@ -632,25 +541,13 @@ impl RootView {
                 Ok(shown)
             },
             |this, result, cx| match result {
-                Ok(path) => this.set_export_message(format!("已导出到 {path}"), false, cx),
-                Err(e) => this.set_export_message(format!("导出失败: {e}"), true, cx),
+                Ok(path) => this.show_toast(format!("已导出到 {path}"), ToastKind::Info, cx),
+                Err(e) => this.show_toast(format!("导出失败: {e}"), ToastKind::Error, cx),
             },
         );
     }
 
-    fn set_export_message(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
-        if let Some(Overlay::Export { message, .. }) = &mut self.overlay {
-            *message = Some((msg, is_error));
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn confirm_delete_task(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::ConfirmDeleteTask { id, .. }) = &self.overlay else {
-            return;
-        };
-        let id = id.clone();
-        self.overlay = None;
+    pub(crate) fn delete_task_now(&mut self, id: String, cx: &mut Context<Self>) {
         self.submit(
             cx,
             move |store| async move { store.delete_task(id).await },
@@ -663,20 +560,14 @@ impl RootView {
         );
     }
 
-    pub(crate) fn confirm_delete_vault(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::ConfirmDeleteVault { id, .. }) = &self.overlay else {
-            return;
-        };
-        let id = id.clone();
+    pub(crate) fn delete_vault_now(&mut self, id: String, cx: &mut Context<Self>) {
         if self.vaults.len() <= 1 {
-            self.overlay = None;
             self.show_toast("至少保留一个清单".to_string(), ToastKind::Error, cx);
             return;
         }
         if self.filter_vault.as_deref() == Some(id.as_str()) {
             self.filter_vault = None;
         }
-        self.overlay = None;
         self.submit(
             cx,
             move |store| async move { store.delete_vault(id).await },
@@ -689,61 +580,9 @@ impl RootView {
         );
     }
 
-    pub(crate) fn set_overlay_priority(&mut self, p: Priority, cx: &mut Context<Self>) {
-        if let Some(Overlay::TaskEditor { priority, .. }) = &mut self.overlay {
-            *priority = p;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn set_overlay_vault(&mut self, vault_id: String, cx: &mut Context<Self>) {
-        match &mut self.overlay {
-            Some(Overlay::TaskEditor { vault_id: v, .. }) => *v = vault_id,
-            Some(Overlay::Export { vault_id: v, .. }) => *v = Some(vault_id),
-            _ => {}
-        }
-        cx.notify();
-    }
-
     // ------------------------------------------------------------------
-    // 标签
+    // 标签筛选
     // ------------------------------------------------------------------
-
-    /// 切换编辑器中某个标签的选中态（点已选 chip 取消，点可选 chip 加入）。
-    pub(crate) fn toggle_editor_tag(&mut self, name: String, cx: &mut Context<Self>) {
-        if let Some(Overlay::TaskEditor { selected_tags, .. }) = &mut self.overlay {
-            match selected_tags.iter().position(|n| n == &name) {
-                Some(pos) => {
-                    selected_tags.remove(pos);
-                }
-                None => selected_tags.push(name),
-            }
-        }
-        cx.notify();
-    }
-
-    /// 把标签输入框里的名字加进已选（同名不重复），并清空输入框。
-    pub(crate) fn add_editor_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (input, name) = {
-            let Some(Overlay::TaskEditor { tag_input, .. }) = &self.overlay else {
-                return;
-            };
-            (
-                tag_input.clone(),
-                tag_input.read(cx).value().trim().to_string(),
-            )
-        };
-        if name.is_empty() {
-            return;
-        }
-        if let Some(Overlay::TaskEditor { selected_tags, .. }) = &mut self.overlay {
-            if !selected_tags.iter().any(|n| n == &name) {
-                selected_tags.push(name);
-            }
-        }
-        input.update(cx, |state, cx| state.set_value("", window, cx));
-        cx.notify();
-    }
 
     /// 点任务行上的标签 chip：按该标签筛选（再点一次取消）。
     pub(crate) fn toggle_filter_tag(&mut self, tag_id: String, cx: &mut Context<Self>) {
@@ -765,7 +604,7 @@ impl RootView {
     // 主区域
     // ------------------------------------------------------------------
 
-    fn render_main(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let total = self.tasks.len();
         let show_completed = self.settings.read(cx).get().show_completed;
         let toggle_label = if show_completed {
@@ -822,12 +661,14 @@ impl RootView {
                             .text_xs()
                             .text_color(tx::rgba(tx::ACCENT))
                             .hover(|s| s.text_color(tx::rgba(tx::ACCENT_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| this.open_export(cx)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_export(window, cx);
+                            }))
                             .child("导出 JSON"),
                     ),
             )
             .child(self.render_filter_bar(cx))
-            .child(task_list::render_task_list(self, cx))
+            .child(task_list::render_task_list(self, window, cx))
     }
 
     /// 标签筛选条：仅在选中标签时出现，点 chip 取消该标签，点「清除」全清。
@@ -900,7 +741,7 @@ impl Render for RootView {
             .flex_1()
             .min_h_0()
             .child(sidebar::render_vault_bar(self, cx))
-            .child(self.render_main(cx));
+            .child(self.render_main(window, cx));
 
         let mut root = div()
             .size_full()
@@ -944,10 +785,6 @@ impl Render for RootView {
             }
         }
 
-        if self.overlay.is_some() {
-            root = root.child(overlays::render_overlay(self, window, cx));
-        }
-
         root
     }
 }
@@ -983,7 +820,7 @@ pub(crate) fn is_overdue(due_at: i64) -> bool {
     due_at < now_ts()
 }
 
-fn parse_due(s: &str) -> Result<Option<i64>, String> {
+pub(crate) fn parse_due(s: &str) -> Result<Option<i64>, String> {
     let s = s.trim();
     if s.is_empty() {
         return Ok(None);

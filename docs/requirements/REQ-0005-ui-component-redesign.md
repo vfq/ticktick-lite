@@ -46,14 +46,14 @@ updated: 2026-11-30
 | `stepper()` + `step_button()` | **`input::NumberInput`** | ⚠️ 更正：组件库的 `Stepper` 是「步骤指示器」（第 1/2/3 步），**不是**数值加减器。数值加减要用 `NumberInput`（自带 −/＋ 按钮，绑定 `InputState`） |
 | 清单 chip | `Button` pill（`rounded(px(999.))`） | 选中 `primary()`、未选中 `ghost()`；组件库没有 pill 预设，`ButtonRounded` 最大只到 `Large` |
 | 标签 chip | `Tag::custom(bg, fg, border)` | 用户自定义色只能走 `custom`，`Tag::color` 只接受主题色名 |
-| 自绘编辑/导出覆盖层 | `Dialog` | 遮罩、焦点管理、Esc 关闭由组件负责（**待办**） |
-| 任务列表容器 | `List` / `virtual_list` | 长列表虚拟化（**待办**） |
+| 自绘编辑/导出覆盖层 | `Dialog` / `AlertDialog` | 遮罩、焦点管理、Esc 关闭由组件负责。内容放独立实体（builder 会被重复调用） |
+| 任务列表容器 | `v_virtual_list` | 虚拟滚动，行高两档定高 |
 | 空态文案 | `Empty` + `EmptyHeader` / `EmptyTitle` / `EmptyDescription` | 已完成 |
 | 加载与保存中 | `Skeleton` / `Spinner` | 迁移到异步后必然出现加载态（**待办**） |
-| 应用内提示 | `Notification` | 替代目前直接写 error 字段（**待办**） |
-| 设置页左导航 | 自渲染 3 项 + `SettingGroup` / `SettingItem` | ⚠️ 偏离：`Settings` 组件的侧栏 + 搜索框在 440px 窗口里挤占过多宽度，改为自渲染导航、行布局仍用 `SettingItem`（**部分待办**） |
+| 应用内提示 | 仍用窗内 toast | 偏离：`Notification` 是根层浮窗，会飘在无边框小窗外侧；窗内 toast 与其视觉一致且不抢焦点（**有意保留**） |
+| 设置页左导航 | 自渲染 3 项 + `setting_row` 行布局 | ⚠️ 偏离：`Settings` 组件的侧栏 + 搜索框在 460px 窗口里挤占过多宽度，改为自渲染导航；行布局也用自绘（与 `SettingItem` 的视觉一致，省掉一层泛型） |
 | 番茄钟进度 | `Progress` | 已完成（`Progress::new(..).value(0..100)`） |
-| 主题 | `Theme` / `ThemeMode` | 跟随系统深浅色（**待办**） |
+| 主题 | `Theme` / `ThemeMode` + 自建令牌映射 | 跟随系统深浅色，见 §4.1 |
 
 ### 已落地的控件（v0.2.0 第一批）
 
@@ -64,6 +64,8 @@ updated: 2026-11-30
 - `NumberInput`：番茄钟 4 个时长参数（替代原自绘步进器）
 - `Progress`：番茄钟进度条
 - `Empty`：任务列表空态
+- `Dialog` / `AlertDialog`：任务编辑器、清单编辑、JSON 导出、删除确认（+ 内容实体 `TaskEditorForm` / `VaultEditorForm` / `ExportForm`）
+- `v_virtual_list`：任务列表虚拟滚动
 
 保留自行实现的部分（组件库没有对应能力）：
 - 窗口拖动区（`window_control_area(Drag)`）—— gpui 平台能力，非组件
@@ -83,6 +85,21 @@ updated: 2026-11-30
 | 密度 | 行高 34 | 行高 40（`Checkbox` 与 `Tag` 需要更舒展的垂直空间） |
 | 层级 | 边框区分 | 用主题的 `background` 三档（primary / secondary / tertiary）建立层次，减少硬边框 |
 
+### 4.1 深浅色主题的实现方式
+
+`theme_ext` 的令牌保持 `pub const BG: u32 = 0xFFFFFF` 这样的形式，但**取色统一走
+`tx::rgba(令牌)`**，函数内部按当前模式查一张「浅色 → 深色」的对应表。当前模式存在
+一个 `AtomicBool` 里，切换时只做两件事：
+
+1. `Theme::change(ThemeMode::Dark | Light, window, cx)` 让组件库自己的控件跟着变；
+2. 改原子量 + `cx.notify()` 让本应用的所有 `rgba(令牌)` 重新求值。
+
+好处是渲染函数不必接 `&App`，400 多处 `tx::rgba(..)` 调用点一行不用改。
+代价是**不能直接写 `rgb(0xFFFFFF)`**——那样切主题时不会跟随，这条写进模块文档。
+
+`ThemeChoice::System` 需要读窗口的 `appearance()`，所以启动早期（窗口还没建）先按浅色，
+建窗后再应用一次。
+
 ## 5. 验收标准
 
 - [x] AC-1 `view/` 下不再出现手绘开关、步进器；`grep -c "fn switch\|fn stepper"` 为 0
@@ -90,10 +107,9 @@ updated: 2026-11-30
 - [x] AC-2 所有按钮走 `Button`，标签走 `Tag`，开关走 `Switch`，复选框走 `Checkbox`
 - [x] AC-3 设置页四个时长参数用 `NumberInput`（组件库没有数值步进器，见 §3 更正），
       越界钳制仍由 `AppSettings::edit` 的 `clamped()` 负责
-- [ ] AC-4 编辑器与导出确认走 `Dialog`，Esc 可关闭，焦点在首个输入框 —— **未做**，
-      仍是自绘覆盖层（`view/overlays.rs`）
-- [ ] AC-5 任务列表在 200 条数据下滚动流畅（虚拟化生效）—— **未做**，当前是普通滚动容器
-- [ ] AC-6 深浅色主题均可读，切换后无需重启 —— **未做**，只有浅色
+- [x] AC-4 编辑器与导出确认走 `Dialog`，Esc 可关闭，焦点在首个输入框
+- [x] AC-5 任务列表用 `v_virtual_list`，只渲染可视区内的行
+- [x] AC-6 深浅色主题均可读，切换后无需重启（设置页「外观」三选一）
 - [x] AC-7 番茄钟收起/展开、标题栏倒计时行为与 v0.1.0 一致（逻辑未动，仅换控件）
 - [ ] AC-8 界面在 125% 缩放下无文字截断（真机截图核对）—— 待真机验
 
@@ -107,4 +123,5 @@ updated: 2026-11-30
 | 日期 | 版本 | 说明 |
 |---|---|---|
 | 2026-11-30 | v1 | 初稿。核实了「只用 Input、其余手拼」的现状 |
-| 2026-11-30 | v2 | 第一批落地：Button / Switch / Checkbox / Tag / NumberInput / Progress / Empty。更正 §3 中 `Stepper` 的误判——它是步骤指示器，数值加减应使用 `NumberInput`；`Settings` 组件的侧栏+搜索在 440px 下过宽，改为自渲染导航。Dialog / 虚拟列表 / 深浅色主题仍未做 |
+| 2026-11-30 | v2 | 第一批落地：Button / Switch / Checkbox / Tag / NumberInput / Progress / Empty。更正 §3 中 `Stepper` 的误判——它是步骤指示器，数值加减应使用 `NumberInput`；`Settings` 组件的侧栏+搜索在 440px 下过宽，改为自渲染导航 |
+| 2026-11-30 | v3 | 收尾：Dialog / AlertDialog 替换自绘覆盖层（内容拆成独立实体）、虚拟列表、深浅色主题落地（§4.1）。`Notification` 明确不采用，理由见 §3；AC-8 仍需真机核对 125% 缩放 |

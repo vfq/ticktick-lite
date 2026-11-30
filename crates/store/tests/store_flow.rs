@@ -293,6 +293,7 @@ async fn settings_round_trip() {
     let wanted = AppSettings {
         topmost: true,
         show_completed: true,
+        theme: toktok_core::ThemeChoice::Dark,
         pomodoro: PomodoroConfig {
             focus_mins: 45,
             short_break_mins: 10,

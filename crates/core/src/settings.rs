@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub const KEY_UI_TOPMOST: &str = "ui.topmost";
 pub const KEY_UI_SHOW_COMPLETED: &str = "ui.show_completed";
+pub const KEY_UI_THEME: &str = "ui.theme";
 pub const KEY_POMODORO_FOCUS: &str = "pomodoro.focus_mins";
 pub const KEY_POMODORO_SHORT_BREAK: &str = "pomodoro.short_break_mins";
 pub const KEY_POMODORO_LONG_BREAK: &str = "pomodoro.long_break_mins";
@@ -82,6 +83,49 @@ impl PomodoroConfig {
 }
 
 // ---------------------------------------------------------------------------
+// 外观
+// ---------------------------------------------------------------------------
+
+/// 主题偏好。`System` 跟随操作系统的深浅色设置（REQ-0005 AC-6）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    /// 跟随系统
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "system" | "auto" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::System => "跟随系统",
+            Self::Light => "浅色",
+            Self::Dark => "深色",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 应用设置
 // ---------------------------------------------------------------------------
 
@@ -91,6 +135,8 @@ pub struct AppSettings {
     pub topmost: bool,
     /// 任务列表是否显示已完成项
     pub show_completed: bool,
+    /// 深浅色主题
+    pub theme: ThemeChoice,
     pub pomodoro: PomodoroConfig,
 }
 
@@ -124,11 +170,12 @@ impl AppSettings {
         Self {
             topmost: read_bool(pairs, KEY_UI_TOPMOST, d.topmost),
             show_completed: read_bool(pairs, KEY_UI_SHOW_COMPLETED, d.show_completed),
+            theme: read_theme(pairs, KEY_UI_THEME, d.theme),
             pomodoro: pomo.clamped(),
         }
     }
 
-    /// 展开为写入用的 7 个键（写前 clamp，保证库里不会留下越界值）。
+    /// 展开为写入用的 8 个键（写前 clamp，保证库里不会留下越界值）。
     ///
     /// 只写新键；旧下划线键保持原样，便于回滚到旧版本时仍能读到原值。
     pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
@@ -139,6 +186,7 @@ impl AppSettings {
                 KEY_UI_SHOW_COMPLETED,
                 bool_str(self.show_completed).to_string(),
             ),
+            (KEY_UI_THEME, self.theme.as_str().to_string()),
             (KEY_POMODORO_FOCUS, pomo.focus_mins.to_string()),
             (KEY_POMODORO_SHORT_BREAK, pomo.short_break_mins.to_string()),
             (KEY_POMODORO_LONG_BREAK, pomo.long_break_mins.to_string()),
@@ -168,6 +216,16 @@ fn read_bool(pairs: &HashMap<String, String>, key: &str, default: bool) -> bool 
     match pairs.get(key) {
         Some(raw) => parse_bool(raw).unwrap_or_else(|| {
             log::warn!("设置 {key} 的值 {raw:?} 无法解析为布尔，回落默认值 {default}");
+            default
+        }),
+        None => default,
+    }
+}
+
+fn read_theme(pairs: &HashMap<String, String>, key: &str, default: ThemeChoice) -> ThemeChoice {
+    match pairs.get(key) {
+        Some(raw) => ThemeChoice::parse(raw).unwrap_or_else(|| {
+            log::warn!("设置 {key} 的值 {raw:?} 无法解析为主题，回落默认值");
             default
         }),
         None => default,
@@ -208,6 +266,7 @@ mod tests {
         let s = AppSettings {
             topmost: true,
             show_completed: true,
+            theme: ThemeChoice::Dark,
             pomodoro: PomodoroConfig {
                 focus_mins: 50,
                 short_break_mins: 10,
@@ -271,5 +330,29 @@ mod tests {
         ]));
         assert!(!s.topmost);
         assert_eq!(s.pomodoro.focus_mins, 25);
+    }
+
+    #[test]
+    fn theme_roundtrips_and_falls_back() {
+        for choice in ThemeChoice::ALL {
+            let s = AppSettings {
+                theme: choice,
+                ..AppSettings::default()
+            };
+            let back: HashMap<String, String> = s
+                .to_pairs()
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
+            assert_eq!(AppSettings::from_pairs(&back).theme, choice);
+        }
+        // 未知值回落默认（跟随系统），不 panic
+        let s = AppSettings::from_pairs(&map(&[(KEY_UI_THEME, "purple")]));
+        assert_eq!(s.theme, ThemeChoice::System);
+        // 老版本的库里没有这个键
+        assert_eq!(
+            AppSettings::from_pairs(&map(&[])).theme,
+            ThemeChoice::System
+        );
     }
 }

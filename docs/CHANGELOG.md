@@ -26,7 +26,13 @@
   - 标签 OR 过滤改为两次查询（先查中间表得 id，再按 id 取任务），不再用 `EXISTS` 子查询
   - 删除清单/任务时显式清理 `task_tags` 与番茄记录（toasty 不做中间表级联）
   - `rusqlite` 不再是直接依赖
-- 界面改用 `gpui-kit` 的组件库（Button / Switch / Checkbox / Stepper / Tag / Dialog 等），替换手拼 div（详见 [REQ-0005](requirements/REQ-0005-ui-component-redesign.md)）
+- 界面改用 `gpui-kit` 的组件库重建（详见 [REQ-0005](requirements/REQ-0005-ui-component-redesign.md)）：
+  - 控件全部换成组件库实现：`Button` / `Switch` / `Checkbox` / `Tag` / `NumberInput`（数值加减）/ `Progress` / `Empty`
+  - 编辑器、清单编辑、导出、删除确认改用 `Dialog` / `AlertDialog`：遮罩、居中、Esc 关闭、焦点陷阱由组件负责
+  - 任务列表改为虚拟滚动，只渲染可视区内的行；行高按「有无元信息」两档定高，保证滚动偏移不漂移
+  - 窗口 380×620 → **420×700**，行高 34 → 40，设置窗 440×560 → 460×600
+- 新增**深浅色主题**：设置页「外观」可选跟随系统 / 浅色 / 深色，切换即时生效、无需重启；
+  设置键 `ui.theme`（旧库缺该键时回落「跟随系统」）
 
 ## v0.1.0 — 2026-11-29
 

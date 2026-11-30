@@ -15,4 +15,4 @@ pub mod settings;
 pub use error::{Error, Result};
 pub use model::{PomodoroKind, PomodoroSession, Priority, Tag, Task, TaskStatus, Vault};
 pub use plugin::Plugin;
-pub use settings::{AppSettings, PomodoroConfig};
+pub use settings::{AppSettings, PomodoroConfig, ThemeChoice};

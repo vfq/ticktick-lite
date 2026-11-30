@@ -65,7 +65,13 @@ fn main() {
         // `SetWindowPlacement(hwnd, placement)`，但该 placement 是从刚创建（尚无
         // WS_VISIBLE）的窗口 GetWindowPlacement 读回来的，showCmd 仍是 SW_HIDE，
         // 于是窗口对象建好了却不显示。这里显式补一次 ShowWindow（BUG-0003）。
-        let _ = window_handle.update(cx, |_, window, _| platform::show_window(window));
+        //
+        // 顺带应用主题：`System` 要读窗口的 appearance，只能在窗口建好之后。
+        let theme = initial_settings.theme;
+        let _ = window_handle.update(cx, |_, window, cx| {
+            theme_ext::apply(theme, Some(window), cx);
+            platform::show_window(window);
+        });
 
         tray::spawn_tray(cx, window_handle);
     });

@@ -14,6 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use toktok_core::AppSettings;
 use toktok_core::model::{TAG_PALETTE, color_to_hex};
+use toktok_core::settings::ThemeChoice;
 use toktok_store::{Store, TagCount};
 
 use crate::platform;
@@ -139,13 +140,17 @@ impl SettingsWindow {
                 }
             }),
         );
-        // 另一侧（如主窗）改了设置也要立刻反映到本窗口
-        subs.push(
-            cx.subscribe(&settings, |this, _store, _event: &SettingsChanged, cx| {
+        // 另一侧（如主窗）改了设置也要立刻反映到本窗口；主题还要跟着切
+        subs.push(cx.subscribe_in(
+            &settings,
+            window,
+            |this, _store, _event: &SettingsChanged, window, cx| {
+                let theme = this.settings.read(cx).get().theme;
+                tx::apply(theme, Some(&mut *window), cx);
                 this.reload_tags(cx);
                 cx.notify();
-            }),
-        );
+            },
+        ));
 
         let p = settings.read(cx).get().pomodoro;
         let (num_focus, sub) = number_field(window, cx, p.focus_mins, |s, v| {
@@ -182,6 +187,9 @@ impl SettingsWindow {
             _subs: subs,
         };
         me.reload_tags(cx);
+        // 窗口自己的第一帧也要用上当前主题（`System` 要读本窗口的 appearance）
+        let theme = me.settings.read(cx).get().theme;
+        tx::apply(theme, Some(window), cx);
         me
     }
 
@@ -488,6 +496,12 @@ impl SettingsWindow {
             .flex()
             .flex_col()
             .gap_1()
+            .child(section_title("外观"))
+            .child(setting_row(
+                "主题",
+                "跟随系统时使用 Windows 的深浅色设置",
+                self.theme_row(cx, s.theme),
+            ))
             .child(section_title("窗口"))
             .child(setting_row(
                 "始终置顶",
@@ -501,6 +515,32 @@ impl SettingsWindow {
                     s.show_completed = v
                 }),
             ))
+    }
+
+    /// 三选一的分段控件。组件库没有 segmented control，用一排胶囊 Button 拼，
+    /// 选中态走 `primary()`，其余 `ghost()`。
+    fn theme_row(&self, cx: &mut Context<Self>, current: ThemeChoice) -> Div {
+        let mut row = div().flex().flex_row().gap_1();
+        for choice in ThemeChoice::ALL {
+            let button = Button::new(SharedString::from(format!("theme-{}", choice.as_str())))
+                .label(choice.label())
+                .xsmall()
+                .rounded(px(999.0))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings
+                        .update(cx, |store, cx| store.edit(cx, |s| s.theme = choice));
+                    // 订阅回调也会应用一次，这里先应用是为了让本帧立刻变色
+                    let theme = this.settings.read(cx).get().theme;
+                    tx::apply(theme, Some(window), cx);
+                    cx.notify();
+                }));
+            row = row.child(if current == choice {
+                button.primary()
+            } else {
+                button.ghost()
+            });
+        }
+        row
     }
 
     fn render_pomodoro(&self, cx: &mut Context<Self>) -> Div {

@@ -97,8 +97,13 @@ pub fn render_vault_bar(view: &RootView, cx: &mut Context<RootView>) -> Div {
                         .xsmall()
                         .danger()
                         .tooltip("删除清单")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_confirm_delete_vault(cx, del_id.clone(), del_name.clone());
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_confirm_delete_vault(
+                                window,
+                                cx,
+                                del_id.clone(),
+                                del_name.clone(),
+                            );
                         })),
                 )
         }
