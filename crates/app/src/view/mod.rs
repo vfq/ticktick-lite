@@ -70,14 +70,6 @@ pub struct RootView {
     pub(crate) quick_vault: Option<String>,
     /// 快速添加时选定的标签名。创建后清空，清单选择保留
     pub(crate) quick_tags: Vec<String>,
-    /// 附加行是否该展开 = `quick_hover || quick_focus`。
-    ///
-    /// 不能只用焦点判断：点 chip 会让输入框失焦，若失焦即收起，chip 会在
-    /// `mouse_down` 与 `mouse_up` 之间从元素树上消失，`mouse_up` 找不到目标，
-    /// 点击永远不生效（实测：点一下 chip 整行消失，标签没选上）。
-    /// 鼠标悬停是稳定的信号——点 chip 时鼠标一定在区域内。
-    quick_hover: bool,
-    quick_focus: bool,
     /// 虚拟列表的滚动位置：必须跨帧持有，否则每次 render 都会回到顶部
     pub(crate) task_scroll: VirtualListScrollHandle,
     pub(crate) toast: Option<(String, ToastKind)>,
@@ -100,18 +92,8 @@ impl RootView {
         let mut subs: Vec<Subscription> = Vec::new();
         subs.push(
             cx.subscribe_in(&quick_add, window, |this, _input, event, window, cx| {
-                match event {
-                    InputEvent::PressEnter { .. } => this.quick_add_task(window, cx),
-                    // 焦点进出决定「清单 / 标签」附加行是否展开
-                    InputEvent::Focus => {
-                        this.quick_focus = true;
-                        cx.notify();
-                    }
-                    InputEvent::Blur => {
-                        this.quick_focus = false;
-                        cx.notify();
-                    }
-                    InputEvent::Change => {}
+                if let InputEvent::PressEnter { .. } = event {
+                    this.quick_add_task(window, cx);
                 }
             }),
         );
@@ -173,8 +155,6 @@ impl RootView {
             quick_add,
             quick_vault: None,
             quick_tags: Vec::new(),
-            quick_hover: false,
-            quick_focus: false,
             task_scroll: VirtualListScrollHandle::new(),
             toast: None,
             _toast_task: None,
@@ -648,14 +628,16 @@ impl RootView {
     // 主区域
     // ------------------------------------------------------------------
 
-    /// 快速添加的「清单 / 标签」附加行，只在输入框聚焦时出现（REQ-0008）。
+    /// 快速添加的「清单 / 标签」选择行，**常驻显示**（REQ-0008）。
     ///
     /// 这里选的是**新任务将要落到哪里、带哪些标签**，与左侧清单栏的「筛选」
     /// 是两件事，所以 chip 的选中态独立于 `filter_vault` / `filter_tags`；
     /// 只有用户没显式选过清单时（`quick_vault == None`）才跟随当前筛选。
     ///
-    /// 点 chip 会让输入框失焦，若不把焦点还回去，附加行会在同一帧收起，
-    /// 表现为「点一下 chip 就整行消失」。所以每次点完都重新聚焦输入框。
+    /// 第一版做成「聚焦 / 悬停才展开」，问题有二：一是要额外的状态机，点 chip
+    /// 会失焦、最坏情况下 chip 在 `mouse_down` 与 `mouse_up` 之间被摘除，点击
+    /// 静默失败（见 §3.1）；二是选项藏在交互后面，用户不知道能选。
+    /// 现在改成一行常驻、`flex_wrap` 自动换行——选项目前只有几个，占不到两行。
     fn render_quick_picker(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let effective_vault = self
             .quick_vault
@@ -667,10 +649,10 @@ impl RootView {
             .id("quick-picker")
             .flex()
             .flex_row()
+            .flex_wrap()
             .items_center()
             .gap_1()
-            .min_w_0()
-            .overflow_x_scroll();
+            .min_w_0();
 
         for vault in &self.vaults {
             let id = vault.id.clone();
@@ -749,9 +731,9 @@ impl RootView {
             "显示已完成"
         };
 
-        // 输入框聚焦或鼠标停在快速添加区时才展开「清单 / 标签」附加行，
-        // 不输入时把这 ~30px 还给列表
-        let mut add_box = div()
+        // 输入框 + 常驻的「清单 / 标签」选择行。不隐藏、不折叠——选项就在那儿，
+        // 不用先点一下才知道能选（REQ-0008）
+        let add_box = div()
             .id("quick-add-box")
             .p_2()
             .border_b_1()
@@ -759,16 +741,8 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_1()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if this.quick_hover != *hovered {
-                    this.quick_hover = *hovered;
-                    cx.notify();
-                }
-            }))
-            .child(Input::new(&self.quick_add).w_full());
-        if self.quick_hover || self.quick_focus {
-            add_box = add_box.child(self.render_quick_picker(cx));
-        }
+            .child(Input::new(&self.quick_add).w_full())
+            .child(self.render_quick_picker(cx));
 
         div()
             .flex()
