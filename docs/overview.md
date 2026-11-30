@@ -86,7 +86,7 @@ plugins/
 
 ## 设计说明
 
-- **依赖策略**：单一依赖 `gpui-kit = "0.8.1"`（内部精确锁定 gpui-pre 快照），规避 gpui git rev 对齐问题
+- **依赖策略**：唯一入口是 `gpui-kit = "=0.8.1"`（内部精确锁定 gpui-pre 快照），规避 gpui git rev 对齐问题；全部依赖版本集中在根 `Cargo.toml` 的 `[workspace.dependencies]`（见 [ADR-0007](adr/ADR-0007-workspace-dependencies.md)）
 - **置顶实现**：gpui 无原生 always-on-top，经 raw-window-handle 取 HWND 后 `SetWindowPos(HWND_TOPMOST)` 实现
 - **设置单一真相**：`SettingsStore` 是一个 `Entity`，主窗与设置窗共享同一实例；任何一侧 `edit()` 都走「内存生效 → 钳制 → 落库 → `emit`」，另一侧订阅后立即同步
 - **界面规范**：`design/ui-spec.html`（可直接在浏览器打开）——含窗口信息层级、设计令牌（色板 / 字阶 / 间距 / 圆角）、交互态与可访问性要求，以及设置窗口与番茄钟浮层的形态；代码侧令牌集中在 `crates/app/src/theme_ext.rs`

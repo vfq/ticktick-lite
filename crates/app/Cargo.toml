@@ -13,24 +13,19 @@ path = "src/main.rs"
 default = ["pomodoro"]
 pomodoro = ["dep:ticktick-plugin-pomodoro"]
 
+# 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]
 ticktick-core.workspace = true
-ticktick-plugin-pomodoro = { path = "../../plugins/pomodoro", optional = true }
-gpui-kit = "0.8.1"
+ticktick-plugin-pomodoro = { workspace = true, optional = true }
+gpui-kit.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
-directories = "6"
-rfd = "0.15"
-tray-icon = "0.19"
-raw-window-handle = "0.6"
-windows = { version = "0.58", features = [
-    "Win32_Foundation",
-    "Win32_UI_WindowsAndMessaging",
-    # 通知 AUMID 注册：RegCreateKeyExW 声明在 Win32_Security feature 下
-    "Win32_System_Registry",
-    "Win32_Security",
-] }
-log = "0.4"
-env_logger = "0.11"
+directories.workspace = true
+rfd.workspace = true
+tray-icon.workspace = true
+raw-window-handle.workspace = true
+windows.workspace = true
+log.workspace = true
+env_logger.workspace = true

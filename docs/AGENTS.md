@@ -43,8 +43,12 @@
 
 ## 4. 依赖与版本
 
-- `gpui-kit` 与 `notify-rust` 使用**精确版本**（`=0.8.1` / `=4.18`）。
+- **依赖只在根 `Cargo.toml` 的 `[workspace.dependencies]` 声明**，子 crate 一律
+  `xxx.workspace = true`，不得出现版本号字符串（见 [ADR-0007](adr/ADR-0007-workspace-dependencies.md)）。
+  唯一例外是 `optional`：Cargo 不允许在 workspace 层声明，须写在使用的 crate 里。
+- `gpui-kit` 与 `notify-rust` 使用**精确版本**（`=0.8.1` / `=4.18.2`）。
   `gpui-kit` 的 caret 范围会在次版本引入 `gpui-pre` 升级，属于破坏性变更。
+  注意 `=4.18` 是错的——`=` 精确匹配，`=4.18` 不匹配 `4.18.2`。
 - 升级 `gpui-kit` 必须：跑一次 `windows-check` workflow + 真机点验 + 写 ADR。
 
 ## 5. 平台事实（易踩坑，已核实）

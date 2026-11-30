@@ -6,15 +6,47 @@ members = ["crates/core", "crates/app", "plugins/pomodoro"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+# 依赖的**唯一来源**：子 crate 只写 `xxx.workspace = true`，不得出现版本号。
+# 版本、特性、平台开关集中在此，升级只改这一处（gpui-kit 升级另须真机验证 + ADR）。
 [workspace.dependencies]
+# ── 内部 crate ──────────────────────────────────────────────
 ticktick-core = { path = "crates/core" }
+ticktick-plugin-pomodoro = { path = "plugins/pomodoro" }
+
+# ── 数据与序列化 ────────────────────────────────────────────
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "2"
-anyhow = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 time = { version = "0.3", features = ["formatting", "parsing", "local-offset", "serde"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+# ── 错误与日志 ──────────────────────────────────────────────
+thiserror = "2"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+
+# ── GUI 与平台 ──────────────────────────────────────────────
+# gpui-kit 锁定精确版本：caret 范围会在次版本引入 gpui-pre 升级，属破坏性变更（docs/AGENTS.md §4）
+gpui-kit = "=0.8.1"
+raw-window-handle = "0.6"
+tray-icon = "0.19"
+rfd = "0.15"
+directories = "6"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    # 通知 AUMID 注册：RegCreateKeyExW 声明在 Win32_Security feature 下
+    "Win32_System_Registry",
+    "Win32_Security",
+] }
+
+# ── 插件 ────────────────────────────────────────────────────
+# 同上：Windows 通知的实现细节随小版本变化，锁死避免静默换实现
+notify-rust = "=4.18.2"
+
+# ── 测试 ────────────────────────────────────────────────────
+tempfile = "3"
 
 [profile.dev]
 debug = 1

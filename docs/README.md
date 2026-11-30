@@ -33,6 +33,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [ADR-0004](adr/ADR-0004-tag-color-and-filter.md) | 决策 | 标签颜色派生与筛选语义 | accepted | `core/model.rs`、`core/repo.rs` |
 | [ADR-0005](adr/ADR-0005-toast-notification.md) | 决策 | Windows 系统通知走 AUMID 注册 + notify-rust | accepted | `app/platform.rs`、`plugins/pomodoro/panel.rs` |
 | [ADR-0006](adr/ADR-0006-docs-only-in-docs.md) | 决策 | 所有文档一律放 `docs/`，根目录不放 `.md` / `.html` | accepted | 全仓库 |
+| [ADR-0007](adr/ADR-0007-workspace-dependencies.md) | 决策 | 依赖版本与特性统一在根 `Cargo.toml` 管理 | accepted | `Cargo.toml`、各 crate 清单 |
 
 ## 根级文档（非 REQ/BUG/ADR）
 

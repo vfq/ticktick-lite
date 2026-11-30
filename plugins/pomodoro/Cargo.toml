@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Pomodoro timer plugin for TickTick Lite"
 
+# 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]
 ticktick-core.workspace = true
-gpui-kit = "0.8.1"
-notify-rust = "4"
-log = "0.4"
+gpui-kit.workspace = true
+notify-rust.workspace = true
+log.workspace = true

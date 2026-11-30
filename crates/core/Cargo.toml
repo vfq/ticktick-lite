@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 description = "Core data model, storage and export logic for TickTick Lite"
 
+# 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
@@ -12,7 +13,7 @@ thiserror.workspace = true
 uuid.workspace = true
 time.workspace = true
 rusqlite.workspace = true
-log = "0.4"
+log.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true
