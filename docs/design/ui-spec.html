@@ -297,6 +297,12 @@
         <li><b>单一真相</b>：主窗与设置窗共享同一个 <code>SettingsStore</code> 实体，任一侧改动都会 <code>emit</code> 后双向同步。</li>
         <li><b>即时保存</b>：改动即 <code>clamp</code>（越界钳制而非报错）→ 落库 → 广播，不设「应用」按钮。</li>
         <li><b>标签分区</b>：新建 / 改名 / 点色点展开 8 色板 / 删除需二次确认（文案明确「任务本身不会被删除」）。</li>
+        <li><b>行布局两档</b>：开关、数值输入这类窄控件走左右两栏（标题说明在左、控件在右）；
+          分段控件（主题三选一）用<b>上下分层</b>——标题说明一行、胶囊整行铺下面。
+          两栏布局下三枚中文胶囊会把「深色」挤出面板，见 <code>BUG-0007</code>。</li>
+        <li><b>分段控件选中态</b>：强调色填充 + 白字，靠 <code>ButtonCustomVariant</code> 配
+          hover/active；组件库的 <code>Button</code> 内部恒定注册 hover，外面不能再叠
+          <code>.hover()</code>，否则 panic（<code>BUG-0006</code>）。</li>
       </ul>
       <h4 style="margin-top:16px">番茄钟浮层的两条约束</h4>
       <ul>
