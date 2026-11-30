@@ -645,6 +645,17 @@ impl RootView {
             .or_else(|| self.filter_vault.clone())
             .or_else(|| self.vaults.first().map(|v| v.id.clone()));
 
+        // 两组 chip 前面各挂一个 12px 微标签。常驻之后这行与顶部的「清单筛选」
+        // 行上下紧挨着、都是胶囊，只靠实心/描边区分不够——写清「清单 / 标签」
+        // 才不会被误读成第二排筛选。
+        let group_label = |text: &'static str| {
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(tx::rgba(tx::TEXT_FAINT))
+                .child(text)
+        };
+
         let mut row = div()
             .id("quick-picker")
             .flex()
@@ -652,7 +663,8 @@ impl RootView {
             .flex_wrap()
             .items_center()
             .gap_1()
-            .min_w_0();
+            .min_w_0()
+            .child(group_label("清单"));
 
         for vault in &self.vaults {
             let id = vault.id.clone();
@@ -675,14 +687,17 @@ impl RootView {
             });
         }
 
-        if !self.all_tags.is_empty() && !self.vaults.is_empty() {
-            row = row.child(
-                div()
-                    .w(px(1.0))
-                    .h(px(12.0))
-                    .flex_shrink_0()
-                    .bg(tx::rgba(tx::BORDER)),
-            );
+        if !self.all_tags.is_empty() {
+            if !self.vaults.is_empty() {
+                row = row.child(
+                    div()
+                        .w(px(1.0))
+                        .h(px(12.0))
+                        .flex_shrink_0()
+                        .bg(tx::rgba(tx::BORDER)),
+                );
+            }
+            row = row.child(group_label("标签"));
         }
 
         for tag in &self.all_tags {
