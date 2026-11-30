@@ -1,9 +1,13 @@
 //! Toktok —— 桌面悬浮小窗 Todo 应用
 //!
-//! 技术栈：Rust + gpui（经 gpui-kit 单一依赖引入）+ SQLite。
-//! 功能：无边框置顶小窗、多 vault 清单、任务标签与优先级颜色、
-//! 已完成任务按 vault 导出 JSON、番茄钟插件、系统托盘。
+//! 技术栈：Rust + gpui（经 gpui-kit 单一依赖引入）+ SQLite（经 toasty ORM）。
+//! 功能：无边框置顶小窗、多清单、任务标签与优先级颜色、
+//! 已完成任务按清单导出 JSON、番茄钟插件、系统托盘。
+//!
+//! 分层：`toktok-core`（模型与纯规则，无 IO）、`toktok-store`（toasty + tokio，
+//! 异步读写）、本 crate（gpui 同步 UI）。见 `docs/adr/ADR-0008`。
 
+mod bridge;
 mod platform;
 mod settings_store;
 mod state;
@@ -13,7 +17,8 @@ mod view;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use toktok_core::Database;
+use toktok_core::AppSettings;
+use toktok_store::Store;
 
 fn main() {
     env_logger::init();
@@ -21,8 +26,13 @@ fn main() {
     // 通知要显示成「Toktok」而不是 PowerShell，必须先把 AUMID 写进注册表
     platform::register_aumid();
 
-    let db = Database::new(state::db_path()).expect("无法打开数据库");
-    state::ensure_seeded(&db).expect("初始化种子数据失败");
+    // 窗口创建前允许阻塞：打开库 + 跑迁移 + 读设置都发生在这一小段
+    let store = Store::open(&state::db_path()).expect("无法打开数据库");
+    state::ensure_seeded(&store).expect("初始化种子数据失败");
+    let initial_settings = store.block_on(store.load_settings()).unwrap_or_else(|e| {
+        log::error!("读取设置失败，使用默认值: {e}");
+        AppSettings::default()
+    });
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
@@ -41,12 +51,13 @@ fn main() {
         };
 
         // 设置是跨窗口的单一真相：主窗与设置窗共享同一个实体
-        let settings = cx.new(|cx| settings_store::SettingsStore::new(db.clone(), cx));
-        let db2 = db.clone();
+        let settings =
+            cx.new(|cx| settings_store::SettingsStore::new(store.clone(), initial_settings, cx));
+        let store2 = store.clone();
         let settings2 = settings.clone();
         // open_window 返回 (窗口句柄, 根视图实体)
         let (window_handle, _root) = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| view::RootView::new(window, cx, db2, settings2))
+            cx.new(|cx| view::RootView::new(window, cx, store2, settings2))
         })
         .expect("无法创建主窗口");
 

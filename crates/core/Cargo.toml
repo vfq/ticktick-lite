@@ -3,7 +3,7 @@ name = "toktok-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Core data model, storage and export logic for Toktok"
+description = "Toktok 领域模型、业务规则与导出结构（无 IO、无 gpui）"
 
 # 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]
@@ -12,8 +12,4 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 time.workspace = true
-rusqlite.workspace = true
 log.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

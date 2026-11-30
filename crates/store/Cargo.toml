@@ -1,0 +1,29 @@
+[package]
+name = "toktok-store"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Toktok 读写层：toasty ORM + 独立 tokio runtime"
+
+[lib]
+name = "toktok_store"
+path = "src/lib.rs"
+
+# 生成迁移文件的 CLI（不随应用发布）
+[[bin]]
+name = "migrate"
+path = "src/bin/migrate.rs"
+
+[dependencies]
+toktok-core.workspace = true
+toasty.workspace = true
+tokio.workspace = true
+log.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+# 仅 migrate 二进制使用；它与应用共用同一份依赖树，不额外增重
+toasty-cli.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }

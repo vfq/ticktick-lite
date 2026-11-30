@@ -2,8 +2,10 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    /// 存储层错误。core 不依赖具体驱动（toasty / rusqlite），只收字符串，
+    /// 由 `crates/store` 在边界处把驱动错误转成这个变体。
     #[error("数据库错误: {0}")]
-    Db(#[from] rusqlite::Error),
+    Db(String),
     #[error("JSON 序列化错误: {0}")]
     Json(#[from] serde_json::Error),
     #[error("IO 错误: {0}")]

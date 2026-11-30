@@ -1,13 +1,16 @@
-//! JSON 导出：按 vault 导出已完成任务（含标签与番茄钟记录）。
+//! JSON 导出：把**已经查好的数据**组装成导出结构。
+//!
+//! 与存储层的边界：查询由 `crates/store` 完成，本模块只做纯数据变换，
+//! 因此可以脱离数据库单测，也便于将来换导出格式。
 
-use rusqlite::Connection;
+use std::collections::HashMap;
+
 use serde::Serialize;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, UtcOffset};
 
 use crate::error::Result;
-use crate::model::TaskStatus;
-use crate::repo::{self, TaskFilter};
+use crate::model::{PomodoroKind, PomodoroSession, Task, Vault};
 
 #[derive(Debug, Serialize)]
 pub struct ExportFile {
@@ -64,27 +67,21 @@ pub fn format_ts(ts: i64) -> String {
     local.format(&Rfc3339).unwrap_or_else(|_| ts.to_string())
 }
 
-/// 导出指定 vault 的全部已完成任务。
-pub fn export_vault_completed(conn: &Connection, vault_id: &str) -> Result<ExportFile> {
-    let vault = repo::get_vault(conn, vault_id)?;
-    let tasks = repo::list_tasks(
-        conn,
-        &TaskFilter {
-            vault_id: Some(vault_id.to_string()),
-            status: Some(TaskStatus::Completed),
-            // 导出不做标签过滤：一个清单的已完成任务应完整导出
-            tag_ids: Vec::new(),
-        },
-    )?;
-    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
-    let pomodoro_map = repo::pomodoros_for_tasks(conn, &ids)?;
-
+/// 组装导出结构。
+///
+/// `tasks` 应当是「该清单的全部已完成任务」且已填充 `tags`；
+/// `pomodoros` 以 task_id 为键，缺失视为没有记录。
+pub fn build_export(
+    vault: &Vault,
+    tasks: &[Task],
+    pomodoros: &HashMap<String, Vec<PomodoroSession>>,
+) -> ExportFile {
     let mut export_tasks = Vec::with_capacity(tasks.len());
     for task in tasks {
-        let sessions = pomodoro_map.get(&task.id).cloned().unwrap_or_default();
+        let sessions = pomodoros.get(&task.id).cloned().unwrap_or_default();
         let total_focus_secs: i64 = sessions
             .iter()
-            .filter(|s| s.kind == crate::model::PomodoroKind::Focus && s.finished)
+            .filter(|s| s.kind == PomodoroKind::Focus && s.finished)
             .map(|s| s.actual_secs)
             .sum();
         let pomodoros = sessions
@@ -97,9 +94,9 @@ pub fn export_vault_completed(conn: &Connection, vault_id: &str) -> Result<Expor
             })
             .collect();
         export_tasks.push(ExportTask {
-            id: task.id,
-            title: task.title,
-            note: task.note,
+            id: task.id.clone(),
+            title: task.title.clone(),
+            note: task.note.clone(),
             priority: task.priority.as_str().to_string(),
             tags: task
                 .tags
@@ -117,21 +114,20 @@ pub fn export_vault_completed(conn: &Connection, vault_id: &str) -> Result<Expor
         });
     }
 
-    Ok(ExportFile {
+    ExportFile {
         app: "toktok",
         format_version: 3,
         exported_at: format_ts(crate::model::now_ts()),
         vault: ExportVault {
-            id: vault.id,
-            name: vault.name,
+            id: vault.id.clone(),
+            name: vault.name.clone(),
         },
         task_count: export_tasks.len(),
         tasks: export_tasks,
-    })
+    }
 }
 
-/// 导出并序列化为 pretty JSON 字符串。
-pub fn export_vault_completed_json(conn: &Connection, vault_id: &str) -> Result<String> {
-    let file = export_vault_completed(conn, vault_id)?;
-    Ok(serde_json::to_string_pretty(&file)?)
+/// 序列化为 pretty JSON。
+pub fn to_json(file: &ExportFile) -> Result<String> {
+    Ok(serde_json::to_string_pretty(file)?)
 }

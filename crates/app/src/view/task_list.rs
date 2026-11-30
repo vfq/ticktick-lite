@@ -1,8 +1,17 @@
 //! 任务列表：勾选完成、优先级色条、标签、截止日期、专注时长、行内操作。
+//!
+//! 控件一律走组件库：勾选框用 `Checkbox`、标签用 `Tag`、行内操作用 `Button`、
+//! 空态用 `Empty`。自绘只剩两处——优先级色条/圆点（组件库没有「色条」这种东西）
+//! 与整行的 flex 布局。
 
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use toktok_core::{Task as CoreTask, TaskStatus, repo};
+use toktok_core::{Task as CoreTask, TaskStatus};
 
 use crate::theme_ext as tx;
 
@@ -18,10 +27,11 @@ pub fn render_task_list(view: &RootView, cx: &mut Context<RootView>) -> Stateful
             .items_center()
             .justify_center()
             .child(
-                div()
-                    .text_sm()
-                    .text_color(tx::rgba(tx::TEXT_FAINT))
-                    .child("暂无任务，在上方输入框回车快速添加"),
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("今天没有任务"))
+                        .description(EmptyDescription::new().child("在上方输入框回车即可添加")),
+                ),
             );
     }
 
@@ -32,30 +42,49 @@ pub fn render_task_list(view: &RootView, cx: &mut Context<RootView>) -> Stateful
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p_2()
-        .gap_1();
+        .px_2()
+        .pb_2();
 
-    // 分组标题：优先级分组在前，已完成在后（与优先级色条形成双编码）
-    let mut current_group: Option<String> = None;
+    let mut last_priority: Option<toktok_core::Priority> = None;
     for task in &view.tasks {
-        let group = if task.is_completed() {
-            "已完成".to_string()
-        } else {
-            format!("{}优先级", task.priority.label())
-        };
-        if current_group.as_deref() != Some(group.as_str()) {
-            list = list.child(
-                div()
-                    .pt_1()
-                    .pb(px(2.0))
-                    .text_xs()
-                    .text_color(tx::rgba(tx::TEXT_FAINT))
-                    .child(group.clone()),
-            );
-            current_group = Some(group);
+        // 分组头：按优先级分段，组头比任务行粗一档（REQ-0005 §4）
+        if last_priority != Some(task.priority) {
+            let prio = task.priority;
+            list =
+                list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .pt_3()
+                        .pb_1()
+                        .child(
+                            div()
+                                .w_1()
+                                .h_3()
+                                .rounded_full()
+                                .bg(tx::priority_color(prio)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(tx::rgba(tx::TEXT_MUTED))
+                                .child(prio.label()),
+                        )
+                        .child(div().text_xs().text_color(tx::rgba(tx::TEXT_FAINT)).child(
+                            format!(
+                                "{}",
+                                view.tasks.iter().filter(|t| t.priority == prio).count()
+                            ),
+                        )),
+                );
+            last_priority = Some(prio);
         }
-        let focus = view.focus_totals.get(&task.id).copied().unwrap_or(0);
-        list = list.child(render_task_row(task, focus, &view.filter_tags, cx));
+        let focus_secs = view.focus_totals.get(&task.id).copied().unwrap_or(0);
+        list = list.child(render_task_row(task, focus_secs, &view.filter_tags, cx));
     }
     list
 }
@@ -70,32 +99,21 @@ fn render_task_row(
 
     // ---- 勾选框 ----
     let toggle_id = task.id.clone();
-    let checkbox = div()
-        .id(SharedString::from(format!("check-{}", task.id)))
-        .w_4()
-        .h_4()
-        .rounded_sm()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(tx::rgba(if done { tx::ACCENT } else { tx::BORDER }))
-        .cursor_pointer()
-        .when(done, |el| {
-            el.bg(tx::rgba(tx::ACCENT))
-                .child(div().text_xs().text_color(rgb(0xFFFFFF)).child("✓"))
-        })
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let new_status = if done {
-                TaskStatus::Active
-            } else {
+    let weak = cx.entity().downgrade();
+    let checkbox = Checkbox::new(SharedString::from(format!("check-{}", task.id)))
+        .checked(done)
+        .small()
+        .on_click(move |checked: &bool, _window, cx: &mut App| {
+            let status = if *checked {
                 TaskStatus::Completed
+            } else {
+                TaskStatus::Active
             };
-            if let Ok(conn) = this.db.connect() {
-                let _ = repo::set_task_status(&conn, &toggle_id, new_status);
-            }
-            this.reload(cx);
-        }));
+            let id = toggle_id.clone();
+            let _ = weak.update(cx, |this, cx| {
+                this.set_task_status(id, status, cx);
+            });
+        });
 
     // ---- 标题 ----
     let title_color = if done { tx::TEXT_FAINT } else { tx::TEXT };
@@ -116,6 +134,7 @@ fn render_task_row(
     let prio_dot = div()
         .w_2()
         .h_2()
+        .flex_shrink_0()
         .rounded_full()
         .bg(tx::priority_color(prio));
 
@@ -135,31 +154,40 @@ fn render_task_row(
         let pid = task.id.clone();
         let ptitle = task.title.clone();
         actions = actions.child(
-            action_button(SharedString::from(format!("focus-{}", task.id)), "▶").on_click(
-                cx.listener(move |this, _, _, cx| {
+            Button::new(SharedString::from(format!("focus-{}", task.id)))
+                .label("▶")
+                .ghost()
+                .xsmall()
+                .tooltip("开始专注")
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.pomodoro.update(cx, |p, cx| {
                         p.start_for_task(pid.clone(), ptitle.clone(), cx)
                     });
                     cx.notify();
-                }),
-            ),
+                })),
         );
     }
 
     actions = actions
         .child(
-            action_button(SharedString::from(format!("edit-{}", task.id)), "✎").on_click(
-                cx.listener(move |this, _, window, cx| {
+            Button::new(SharedString::from(format!("edit-{}", task.id)))
+                .label("✎")
+                .ghost()
+                .xsmall()
+                .tooltip("编辑")
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_task_editor(window, cx, Some(edit_id.clone()));
-                }),
-            ),
+                })),
         )
         .child(
-            action_button(SharedString::from(format!("del-{}", task.id)), "✕").on_click(
-                cx.listener(move |this, _, _, cx| {
+            Button::new(SharedString::from(format!("del-{}", task.id)))
+                .label("✕")
+                .ghost()
+                .xsmall()
+                .tooltip("删除")
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_confirm_delete_task(cx, del_id.clone(), del_title.clone());
-                }),
-            ),
+                })),
         );
 
     // ---- 元信息行（标签 / 截止 / 专注） ----
@@ -175,17 +203,17 @@ fn render_task_row(
             div()
                 .id(SharedString::from(format!("tag-{}-{}", task.id, tag.id)))
                 .cursor_pointer()
-                .px_1()
-                .rounded_sm()
-                .bg(bg)
-                .border_1()
-                .border_color(if active { fg } else { border })
-                .text_xs()
-                .text_color(fg)
+                // Tag 是 RenderOnce，本身不带交互态，点按交给外层 div
+                .when(active, |el| el.border_1().rounded_full().border_color(fg))
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.toggle_filter_tag(tag_id.clone(), cx)),
                 )
-                .child(tag.name.clone()),
+                .child(
+                    Tag::custom(bg, fg, border)
+                        .rounded_full()
+                        .xsmall()
+                        .child(tag.name.clone()),
+                ),
         );
     }
     if let Some(due) = task.due_at {
@@ -218,7 +246,9 @@ fn render_task_row(
         .id(SharedString::from(format!("task-{}", task.id)))
         .flex()
         .flex_col()
+        .justify_center()
         .gap(px(2.0))
+        .min_h(px(tx::ROW_H))
         .px_2()
         .py_1()
         .rounded_md()
@@ -240,16 +270,4 @@ fn render_task_row(
         row = row.child(meta.pl_6());
     }
     row
-}
-
-fn action_button(id: SharedString, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .px_1()
-        .rounded_sm()
-        .text_xs()
-        .text_color(tx::rgba(tx::TEXT_FAINT))
-        .hover(|s| s.bg(tx::rgba(tx::BG_ACTIVE)).text_color(tx::rgba(tx::TEXT)))
-        .child(label)
 }

@@ -71,7 +71,7 @@ jobs:
         run: cargo fmt --all -- --check
 
   clippy:
-    name: clippy (core)
+    name: clippy (core, store)
     runs-on: [self-hosted, qc]
     timeout-minutes: 30
     if: >-
@@ -119,7 +119,9 @@ jobs:
       - name: Install clippy
         run: rustup component add clippy
       - name: cargo clippy
-        run: cargo clippy -p toktok-core --all-targets --locked -- -D warnings
+        # core 与 store 都不依赖 gpui，可在 Linux runner 上真正跑一遍；
+        # app / plugin 依赖 Windows API，留给 windows-check
+        run: cargo clippy -p toktok-core -p toktok-store --all-targets --locked -- -D warnings
 
   test:
     name: test (core)
@@ -168,6 +170,54 @@ jobs:
           rustup show
       - name: cargo test
         run: cargo test -p toktok-core --locked
+
+  test-store:
+    name: test (store)
+    runs-on: [self-hosted, qc]
+    timeout-minutes: 30
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      # 与 test (core) 分开目录：两个 job 并行跑时同一 target 会互锁 .o
+      CARGO_TARGET_DIR: /var/cache/ticktick/target-test-store
+    steps:
+      - name: Checkout
+        # actions/checkout 内置 3 次短重试，扛不住该机到 github.com 的间歇性
+        # GnuTLS / HTTP2 中断（实测同一分钟内连续失败、随后一次即成功）。
+        # 改为自管重试：最多 6 次，线性退避。做法与同机 dqqxfw 仓库一致。
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          cd "$GITHUB_WORKSPACE"
+          find . -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # 该机到 github.com 的连接会**挂住**（不断开也不传数据），
+          # 单纯重试无效：必须给传输设低速阈值，让 git 自己中断后重试。
+          GIT=(git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=25)
+          for i in 1 2 3 4 5 6; do
+            if "${GIT[@]}" fetch --depth=1 --no-tags origin "$GITHUB_SHA" \
+               || "${GIT[@]}" fetch --depth=1 --no-tags origin "$GITHUB_REF"; then
+              git checkout -q FETCH_HEAD
+              echo "checkout ok (attempt $i)"
+              exit 0
+            fi
+            echo "checkout attempt $i failed; retry in $((i*10))s"
+            sleep $((i*10))
+          done
+          echo "checkout failed after 6 attempts" >&2
+          exit 1
+      - name: Setup Rust
+        run: |
+          set -eu
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup show
+      - name: cargo test
+        # 迁移 SQL 由 toasty-cli 生成并内嵌进二进制，测试直连临时库，不需要额外准备
+        run: cargo test -p toktok-store --locked
 
   docs:
     name: docs front matter

@@ -20,7 +20,12 @@
 
 ### 变更
 
-- 数据层改由 toasty ORM 管理，不再手写 SQL（详见 [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md)）
+- 数据层改由 toasty ORM 管理，不再手写任何 SQL（详见 [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md)）：
+  - 新增 `crates/store` 读写层，持独立 tokio runtime 与独占 `Db`；显示层经 `bridge::submit` 异步派单
+  - 表结构改为 `#[derive(Model)]` 定义，迁移由 `toasty-cli` 生成并内嵌进二进制
+  - 标签 OR 过滤改为两次查询（先查中间表得 id，再按 id 取任务），不再用 `EXISTS` 子查询
+  - 删除清单/任务时显式清理 `task_tags` 与番茄记录（toasty 不做中间表级联）
+  - `rusqlite` 不再是直接依赖
 - 界面改用 `gpui-kit` 的组件库（Button / Switch / Checkbox / Stepper / Tag / Dialog 等），替换手拼 div（详见 [REQ-0005](requirements/REQ-0005-ui-component-redesign.md)）
 
 ## v0.1.0 — 2026-11-29

@@ -7,14 +7,16 @@ mod task_list;
 mod titlebar;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use toktok_core::export::to_json;
 use toktok_core::model::{Priority, TaskStatus, now_ts};
-use toktok_core::repo::{self, NewTask, TaskFilter};
-use toktok_core::{Database, Tag, Task as CoreTask, Vault};
+use toktok_core::{Tag, Task as CoreTask, Vault};
+use toktok_store::{NewTask, Store, TaskEdit, TaskFilter};
 
 use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};
@@ -33,7 +35,8 @@ pub enum ToastKind {
 }
 
 pub struct RootView {
-    pub(crate) db: Database,
+    /// 读写层句柄。UI 线程上**不做任何 IO**，全部经 [`RootView::submit`] 转后台。
+    pub(crate) store: Store,
     /// 设置单一真相：主窗与设置窗共享同一个实体
     pub(crate) settings: Entity<SettingsStore>,
     /// 已打开的设置窗口句柄（用于判活与去重）
@@ -48,6 +51,9 @@ pub struct RootView {
     pub(crate) filter_vault: Option<String>,
     /// 按标签筛选（OR 语义，空 = 不筛选）
     pub(crate) filter_tags: Vec<String>,
+    /// 刷新代数。异步快照返回时若代数已变，说明期间又发起了新一次刷新，
+    /// 这一份结果已经过期，直接丢弃——否则慢查询会覆盖新数据。
+    data_gen: u64,
     pub(crate) quick_add: Entity<InputState>,
     pub(crate) overlay: Option<Overlay>,
     /// 任务编辑器里标签输入框的订阅（关层即释放，避免多次开层累积）
@@ -63,7 +69,7 @@ impl RootView {
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        db: Database,
+        store: Store,
         settings: Entity<SettingsStore>,
     ) -> Self {
         let quick_add =
@@ -94,7 +100,8 @@ impl RootView {
 
         #[cfg(feature = "pomodoro")]
         let pomodoro = {
-            let panel = cx.new(|cx| PomodoroPanel::new(cx, db.clone()));
+            let config = settings.read(cx).get().pomodoro;
+            let panel = cx.new(|cx| PomodoroPanel::new(cx, store.clone(), config));
             subs.push(cx.subscribe_in(
                 &panel,
                 window,
@@ -116,7 +123,7 @@ impl RootView {
         };
 
         let mut view = Self {
-            db,
+            store,
             settings,
             settings_window: None,
             vaults: Vec::new(),
@@ -127,6 +134,7 @@ impl RootView {
             total_active: 0,
             filter_vault: None,
             filter_tags: Vec::new(),
+            data_gen: 0,
             quick_add,
             overlay: None,
             editor_tag_sub: None,
@@ -154,11 +162,45 @@ impl RootView {
     #[cfg(not(feature = "pomodoro"))]
     fn sync_pomodoro_config(&mut self, _cx: &mut Context<Self>) {}
 
+    // ------------------------------------------------------------------
+    // 与读写层的桥
+    // ------------------------------------------------------------------
+
+    /// 提交一次存储操作：后台线程执行，完成后回到 UI 线程跑 `after`。
+    /// 这是显示层接触读写层的唯一入口，实现见 [`crate::bridge`]。
+    pub(crate) fn submit<T, Fut, After>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Store) -> Fut + 'static,
+        after: After,
+    ) where
+        T: 'static,
+        Fut: Future<Output = toktok_core::Result<T>> + 'static,
+        After: FnOnce(&mut Self, toktok_core::Result<T>, &mut Context<Self>) + 'static,
+    {
+        crate::bridge::submit(self.store.clone(), cx, work, after);
+    }
+
+    /// [`RootView::submit`] 需要窗口的版本。
+    pub(crate) fn submit_in<T, Fut, After>(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Store) -> Fut + 'static,
+        after: After,
+    ) where
+        T: 'static,
+        Fut: Future<Output = toktok_core::Result<T>> + 'static,
+        After: FnOnce(&mut Self, toktok_core::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+    {
+        crate::bridge::submit_in(self.store.clone(), window, cx, work, after);
+    }
+
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         settings_window::open_or_focus(
             &mut self.settings_window,
             cx,
-            self.db.clone(),
+            self.store.clone(),
             self.settings.clone(),
         );
     }
@@ -187,35 +229,69 @@ impl RootView {
             .update(cx, |panel, cx| panel.toggle_expanded(cx));
     }
 
-    /// 从数据库重新加载 vault / 任务 / 专注统计。
+    /// 切换任务完成状态。勾选框只需给「变成什么」，库层自会刷新完成时间与列表。
+    pub(crate) fn set_task_status(
+        &mut self,
+        id: String,
+        status: TaskStatus,
+        cx: &mut Context<Self>,
+    ) {
+        self.submit(
+            cx,
+            move |store| async move { store.set_task_status(id, status).await },
+            |this, result, cx| {
+                if let Err(e) = result {
+                    this.show_toast(format!("更新状态失败: {e}"), ToastKind::Error, cx);
+                }
+                this.reload(cx);
+            },
+        );
+    }
+
+    /// 从读写层重新加载清单 / 任务 / 专注统计。
+    ///
+    /// 一次取回整份快照，回来后如果期间已经发起过更新的刷新，就把这次结果丢掉。
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
-        let Ok(conn) = self.db.connect() else { return };
-        self.vaults = repo::list_vaults(&conn).unwrap_or_default();
-        if let Some(fid) = &self.filter_vault {
-            if !self.vaults.iter().any(|v| &v.id == fid) {
-                self.filter_vault = None;
-            }
-        }
-        self.all_tags = repo::list_tags(&conn).unwrap_or_default();
-        self.vault_counts = repo::active_counts_by_vault(&conn).unwrap_or_default();
-        self.total_active = repo::total_active_count(&conn).unwrap_or(0);
         let status = if self.settings.read(cx).get().show_completed {
             None
         } else {
             Some(TaskStatus::Active)
         };
-        self.tasks = repo::list_tasks(
-            &conn,
-            &TaskFilter {
-                vault_id: self.filter_vault.clone(),
-                status,
-                tag_ids: self.filter_tags.clone(),
+        let filter = TaskFilter {
+            vault_id: self.filter_vault.clone(),
+            status,
+            tag_ids: self.filter_tags.clone(),
+        };
+        self.data_gen = self.data_gen.wrapping_add(1);
+        let generation = self.data_gen;
+
+        self.submit(
+            cx,
+            move |store| async move { store.load_snapshot(filter).await },
+            move |this, result, cx| {
+                if this.data_gen != generation {
+                    return; // 有更新的刷新在路上，这份快照已过期
+                }
+                match result {
+                    Ok(snapshot) => {
+                        this.vaults = snapshot.vaults;
+                        this.all_tags = snapshot.tags;
+                        this.vault_counts = snapshot.active_counts;
+                        this.total_active = snapshot.total_active;
+                        this.tasks = snapshot.tasks;
+                        this.focus_totals = snapshot.focus_totals;
+                        // 当前筛选的清单可能刚被删掉
+                        if let Some(fid) = &this.filter_vault
+                            && !this.vaults.iter().any(|v| &v.id == fid)
+                        {
+                            this.filter_vault = None;
+                        }
+                    }
+                    Err(e) => log::error!("刷新列表失败: {e}"),
+                }
+                cx.notify();
             },
-        )
-        .unwrap_or_default();
-        let ids: Vec<String> = self.tasks.iter().map(|t| t.id.clone()).collect();
-        self.focus_totals = repo::focus_totals(&conn, &ids).unwrap_or_default();
-        cx.notify();
+        );
     }
 
     fn quick_add_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -229,22 +305,30 @@ impl RootView {
             .clone()
             .or_else(|| self.vaults.first().map(|v| v.id.clone()));
         let Some(vault_id) = vault_id else { return };
-        if let Ok(conn) = self.db.connect() {
-            let _ = repo::create_task(
-                &conn,
-                NewTask {
-                    vault_id,
-                    title,
-                    note: None,
-                    priority: Priority::None,
-                    due_at: None,
-                    tag_names: vec![],
-                },
-            );
-        }
+
+        self.submit(
+            cx,
+            move |store| async move {
+                store
+                    .create_task(NewTask {
+                        vault_id,
+                        title,
+                        note: None,
+                        priority: Priority::None,
+                        due_at: None,
+                        tag_names: vec![],
+                    })
+                    .await
+            },
+            |this, result, cx| {
+                if let Err(e) = result {
+                    this.show_toast(format!("添加失败: {e}"), ToastKind::Error, cx);
+                }
+                this.reload(cx);
+            },
+        );
         self.quick_add
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.reload(cx);
     }
 
     pub(crate) fn show_toast(&mut self, msg: String, kind: ToastKind, cx: &mut Context<Self>) {
@@ -269,18 +353,39 @@ impl RootView {
     // 覆盖层打开入口
     // ------------------------------------------------------------------
 
+    /// 打开任务编辑器。编辑既有任务时先异步取回来，再建输入框——输入框的初始值
+    /// 必须在创建时就填好，否则会先闪出空标题。
     pub(crate) fn open_task_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         task_id: Option<String>,
     ) {
-        let existing = task_id.as_ref().and_then(|id| {
-            self.db
-                .connect()
-                .ok()
-                .and_then(|conn| repo::get_task(&conn, id).ok())
-        });
+        let Some(id) = task_id else {
+            self.build_task_editor(window, cx, None, None);
+            return;
+        };
+        self.submit_in(
+            window,
+            cx,
+            move |store| async move { store.get_task(id).await },
+            |this, result, window, cx| match result {
+                Ok(task) => {
+                    let id = task.id.clone();
+                    this.build_task_editor(window, cx, Some(id), Some(task));
+                }
+                Err(e) => this.show_toast(format!("读取任务失败: {e}"), ToastKind::Error, cx),
+            },
+        );
+    }
+
+    fn build_task_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        task_id: Option<String>,
+        existing: Option<CoreTask>,
+    ) {
         let (title_v, note_v, selected_tags, due_v, priority, vault_id) = match &existing {
             Some(t) => (
                 t.title.clone(),
@@ -420,50 +525,52 @@ impl RootView {
                 return;
             }
         };
-        let Ok(conn) = self.db.connect() else { return };
-        let result = match task_id {
-            Some(id) => repo::update_task(
-                &conn,
-                &id,
-                repo::TaskEdit {
-                    title: &title_text,
-                    note: if note_text.is_empty() {
-                        None
-                    } else {
-                        Some(note_text.as_str())
-                    },
-                    priority,
-                    due_at,
-                    vault_id: &vault_id,
-                    tag_names: &tag_names,
-                },
-            )
-            .map(|_| ()),
-            None => repo::create_task(
-                &conn,
-                NewTask {
-                    vault_id,
-                    title: title_text,
-                    note: if note_text.is_empty() {
-                        None
-                    } else {
-                        Some(note_text)
-                    },
-                    priority,
-                    due_at,
-                    tag_names,
-                },
-            )
-            .map(|_| ()),
+
+        let note = if note_text.is_empty() {
+            None
+        } else {
+            Some(note_text)
         };
-        match result {
-            Ok(()) => {
-                self.overlay = None;
-                self.editor_tag_sub = None;
-                self.reload(cx);
-            }
-            Err(e) => self.show_toast(format!("保存失败: {e}"), ToastKind::Error, cx),
-        }
+        self.submit(
+            cx,
+            move |store| async move {
+                match task_id {
+                    Some(id) => store
+                        .update_task(
+                            id,
+                            TaskEdit {
+                                title: title_text,
+                                note,
+                                priority,
+                                due_at,
+                                vault_id,
+                                tag_names,
+                            },
+                        )
+                        .await
+                        .map(|_| ()),
+                    None => store
+                        .create_task(NewTask {
+                            vault_id,
+                            title: title_text,
+                            note,
+                            priority,
+                            due_at,
+                            tag_names,
+                        })
+                        .await
+                        .map(|_| ()),
+                }
+            },
+            |this, result, cx| match result {
+                Ok(()) => {
+                    this.overlay = None;
+                    this.editor_tag_sub = None;
+                    this.reload(cx);
+                }
+                Err(e) => this.show_toast(format!("保存失败: {e}"), ToastKind::Error, cx),
+            },
+        );
     }
 
     pub(crate) fn save_vault_editor(&mut self, cx: &mut Context<Self>) {
@@ -476,18 +583,22 @@ impl RootView {
             self.show_toast("名称不能为空".to_string(), ToastKind::Error, cx);
             return;
         }
-        let Ok(conn) = self.db.connect() else { return };
-        let result = match &vault_id {
-            Some(id) => repo::rename_vault(&conn, id, &name_text),
-            None => repo::create_vault(&conn, &name_text, None).map(|_| ()),
-        };
-        match result {
-            Ok(()) => {
-                self.overlay = None;
-                self.reload(cx);
-            }
-            Err(e) => self.show_toast(format!("保存失败: {e}"), ToastKind::Error, cx),
-        }
+        self.submit(
+            cx,
+            move |store| async move {
+                match vault_id {
+                    Some(id) => store.rename_vault(id, name_text).await,
+                    None => store.create_vault(name_text, None).await.map(|_| ()),
+                }
+            },
+            |this, result, cx| match result {
+                Ok(()) => {
+                    this.overlay = None;
+                    this.reload(cx);
+                }
+                Err(e) => this.show_toast(format!("保存失败: {e}"), ToastKind::Error, cx),
+            },
+        );
     }
 
     pub(crate) fn do_export(&mut self, cx: &mut Context<Self>) {
@@ -511,19 +622,20 @@ impl RootView {
             .add_filter("JSON", &["json"])
             .save_file();
         let Some(path) = path else { return };
-        let result =
-            self.db
-                .connect()
-                .map_err(|e| e.to_string())
-                .and_then(|conn| -> Result<(), String> {
-                    let json = toktok_core::export::export_vault_completed_json(&conn, &vault_id)
-                        .map_err(|e| e.to_string())?;
-                    std::fs::write(&path, json).map_err(|e| e.to_string())
-                });
-        match result {
-            Ok(()) => self.set_export_message(format!("已导出到 {}", path.display()), false, cx),
-            Err(e) => self.set_export_message(format!("导出失败: {e}"), true, cx),
-        }
+        let shown = path.display().to_string();
+        self.submit(
+            cx,
+            move |store| async move {
+                let file = store.export_vault(vault_id).await?;
+                let json = to_json(&file)?;
+                std::fs::write(&path, json)?;
+                Ok(shown)
+            },
+            |this, result, cx| match result {
+                Ok(path) => this.set_export_message(format!("已导出到 {path}"), false, cx),
+                Err(e) => this.set_export_message(format!("导出失败: {e}"), true, cx),
+            },
+        );
     }
 
     fn set_export_message(&mut self, msg: String, is_error: bool, cx: &mut Context<Self>) {
@@ -538,11 +650,17 @@ impl RootView {
             return;
         };
         let id = id.clone();
-        if let Ok(conn) = self.db.connect() {
-            let _ = repo::delete_task(&conn, &id);
-        }
         self.overlay = None;
-        self.reload(cx);
+        self.submit(
+            cx,
+            move |store| async move { store.delete_task(id).await },
+            |this, result, cx| {
+                if let Err(e) = result {
+                    this.show_toast(format!("删除失败: {e}"), ToastKind::Error, cx);
+                }
+                this.reload(cx);
+            },
+        );
     }
 
     pub(crate) fn confirm_delete_vault(&mut self, cx: &mut Context<Self>) {
@@ -555,14 +673,20 @@ impl RootView {
             self.show_toast("至少保留一个清单".to_string(), ToastKind::Error, cx);
             return;
         }
-        if let Ok(conn) = self.db.connect() {
-            let _ = repo::delete_vault(&conn, &id);
-        }
         if self.filter_vault.as_deref() == Some(id.as_str()) {
             self.filter_vault = None;
         }
         self.overlay = None;
-        self.reload(cx);
+        self.submit(
+            cx,
+            move |store| async move { store.delete_vault(id).await },
+            |this, result, cx| {
+                if let Err(e) = result {
+                    this.show_toast(format!("删除失败: {e}"), ToastKind::Error, cx);
+                }
+                this.reload(cx);
+            },
+        );
     }
 
     pub(crate) fn set_overlay_priority(&mut self, p: Priority, cx: &mut Context<Self>) {

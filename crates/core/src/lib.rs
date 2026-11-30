@@ -1,16 +1,17 @@
-//! Toktok 核心库：数据模型、SQLite 持久化、JSON 导出与插件契约。
+//! Toktok 核心库：领域模型、纯业务规则与 JSON 导出结构。
 //!
-//! 本 crate 不依赖 gpui，可独立、快速地进行单元测试。
+//! 本 crate **不依赖 gpui、不依赖数据库驱动、不做 IO**：
+//! - 持久化在 `crates/store`（toasty ORM）
+//! - 界面在 `crates/app`（gpui）
+//!
+//! 因此这里的逻辑可以毫秒级单测，也能被任意前端复用。
 
-pub mod db;
 pub mod error;
 pub mod export;
 pub mod model;
 pub mod plugin;
-pub mod repo;
 pub mod settings;
 
-pub use db::Database;
 pub use error::{Error, Result};
 pub use model::{PomodoroKind, PomodoroSession, Priority, Tag, Task, TaskStatus, Vault};
 pub use plugin::Plugin;

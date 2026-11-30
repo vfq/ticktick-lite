@@ -6,20 +6,22 @@
 //! - 标题栏的入口文案由 [`PomodoroPanel::titlebar_label`] 提供；
 //! - 时长全部来自 `core::settings::PomodoroConfig`，改设置后 `apply_config` 热生效。
 
+use std::future::Future;
 use std::time::Duration;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::{Sizable as _, Size as UiSize};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use toktok_core::model::{new_id, now_ts};
 use toktok_core::plugin::AUMID;
-use toktok_core::{Database, PomodoroConfig, PomodoroKind, PomodoroSession, repo};
+use toktok_core::{PomodoroConfig, PomodoroKind, PomodoroSession};
+use toktok_store::Store;
 
 const COLOR_FOCUS: u32 = 0xE5484D;
 const COLOR_BREAK: u32 = 0x30A46C;
-const COLOR_TEXT: u32 = 0x1F2328;
 const COLOR_MUTED: u32 = 0x6B7280;
-const COLOR_TRACK: u32 = 0xE5E7EB;
-const COLOR_BTN: u32 = 0xEFF1F4;
 const COLOR_BORDER: u32 = 0xE5E7EB;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +56,7 @@ pub enum PomodoroEvent {
 }
 
 pub struct PomodoroPanel {
-    db: Database,
+    store: Store,
     /// 浮层是否展开（默认收起，只留标题栏图标）
     expanded: bool,
     phase: Phase,
@@ -74,10 +76,12 @@ pub struct PomodoroPanel {
 impl EventEmitter<PomodoroEvent> for PomodoroPanel {}
 
 impl PomodoroPanel {
-    pub fn new(_cx: &mut Context<Self>, db: Database) -> Self {
-        let config = Self::load_config(&db);
+    /// `config` 由 app 壳从设置里读出后传入——插件不自己去读设置，
+    /// 免得同一份偏好在两处各有一套解析逻辑。
+    pub fn new(_cx: &mut Context<Self>, store: Store, config: PomodoroConfig) -> Self {
+        let config = config.clamped();
         Self {
-            db,
+            store,
             expanded: false,
             phase: Phase::Idle,
             running: false,
@@ -92,13 +96,21 @@ impl PomodoroPanel {
         }
     }
 
-    fn load_config(db: &Database) -> PomodoroConfig {
-        db.connect()
-            .ok()
-            .and_then(|conn| toktok_core::AppSettings::load(&conn).ok())
-            .map(|s| s.pomodoro)
-            .unwrap_or_default()
-            .clamped()
+    /// 把一次番茄记录写库的动作派到后台。
+    ///
+    /// 计时器是 UI 的心跳，写入失败不能打断它——只记日志。
+    fn persist<T, Fut>(&self, cx: &mut Context<Self>, work: impl FnOnce(Store) -> Fut + 'static)
+    where
+        T: 'static,
+        Fut: Future<Output = toktok_core::Result<T>> + 'static,
+    {
+        let store = self.store.clone();
+        cx.spawn(async move |_this, _cx| {
+            if let Err(e) = work(store).await {
+                log::error!("番茄记录写入失败: {e}");
+            }
+        })
+        .detach();
     }
 
     /// 设置窗口改了时长后由 app 壳调用。
@@ -160,7 +172,7 @@ impl PomodoroPanel {
 
     fn start_phase(&mut self, phase: Phase, cx: &mut Context<Self>) {
         // 若之前有未完成的 session，先按放弃落库
-        self.abandon_pending_session();
+        self.abandon_pending_session(cx);
         self.phase = phase;
         self.planned_secs = self.phase_secs(phase);
         self.remaining_secs = self.planned_secs;
@@ -188,21 +200,21 @@ impl PomodoroPanel {
                 ended_at: None,
                 finished: false,
             };
-            if let Ok(conn) = self.db.connect() {
-                let _ = repo::insert_pomodoro_session(&conn, &session);
-            }
+            self.persist(cx, move |store| async move {
+                store.insert_pomodoro_session(session).await
+            });
         }
         self.ensure_tick(cx);
         cx.emit(PomodoroEvent::PhaseChanged);
         cx.notify();
     }
 
-    fn abandon_pending_session(&mut self) {
+    fn abandon_pending_session(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.session_id.take() {
             let actual = (now_ts() - self.session_started_at).max(0);
-            if let Ok(conn) = self.db.connect() {
-                let _ = repo::finish_pomodoro_session(&conn, &id, actual, now_ts(), false);
-            }
+            self.persist(cx, move |store| async move {
+                store.finish_pomodoro_session(id, actual, false).await
+            });
         }
     }
 
@@ -235,10 +247,10 @@ impl PomodoroPanel {
 
     fn complete_phase(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.session_id.take() {
-            if let Ok(conn) = self.db.connect() {
-                let _ =
-                    repo::finish_pomodoro_session(&conn, &id, self.planned_secs, now_ts(), true);
-            }
+            let planned = self.planned_secs;
+            self.persist(cx, move |store| async move {
+                store.finish_pomodoro_session(id, planned, true).await
+            });
         }
         self.running = false;
         match self.phase {
@@ -280,7 +292,7 @@ impl PomodoroPanel {
     fn give_up(&mut self, cx: &mut Context<Self>) {
         let was_focus = self.phase == Phase::Focus;
         let task_id = self.linked_task.as_ref().map(|t| t.0.clone());
-        self.abandon_pending_session();
+        self.abandon_pending_session(cx);
         self.phase = Phase::Idle;
         self.running = false;
         self.planned_secs = self.config.focus_secs();
@@ -379,17 +391,14 @@ impl Render for PomodoroPanel {
                                     .child(self.time_text()),
                             )
                             .child(
-                                div()
-                                    .id("pomo-collapse")
-                                    .cursor_pointer()
-                                    .px_1()
-                                    .text_xs()
-                                    .text_color(rgb(COLOR_MUTED))
-                                    .hover(|s| s.text_color(rgb(COLOR_TEXT)))
+                                Button::new("pomo-collapse")
+                                    .label("▾")
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("收起")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.toggle_expanded(cx)),
-                                    )
-                                    .child("▾"),
+                                    ),
                             ),
                     ),
             )
@@ -400,18 +409,12 @@ impl Render for PomodoroPanel {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .flex_1()
-                            .h_1()
-                            .rounded_full()
-                            .bg(rgb(COLOR_TRACK))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(self.progress()))
-                                    .rounded_full()
-                                    .bg(rgb(bar_color)),
-                            ),
+                        div().flex_1().min_w_0().child(
+                            Progress::new("pomo-progress")
+                                .value(self.progress() * 100.0)
+                                .color(rgb(bar_color))
+                                .with_size(UiSize::Small),
+                        ),
                     )
                     .child(
                         div()
@@ -487,23 +490,11 @@ impl Render for PomodoroPanel {
     }
 }
 
-fn small_button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
-    let base = div()
-        .id(id)
-        .cursor_pointer()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_xs();
+fn small_button(id: &'static str, label: &'static str, primary: bool) -> Button {
+    let button = Button::new(id).label(label).xsmall();
     if primary {
-        base.bg(rgb(COLOR_FOCUS))
-            .text_color(rgb(0xFFFFFF))
-            .hover(|s| s.bg(rgb(0xD13B40)))
-            .child(label)
+        button.primary()
     } else {
-        base.bg(rgb(COLOR_BTN))
-            .text_color(rgb(COLOR_TEXT))
-            .hover(|s| s.bg(rgb(0xE2E5E9)))
-            .child(label)
+        button.secondary()
     }
 }

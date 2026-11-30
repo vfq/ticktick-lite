@@ -6,19 +6,23 @@
 //! （见 `gpui-pre-windows-0.3.10/src/window.rs` 的 `dw_style` 组装），
 //! 因此与主窗用同一套 `window_control_area(Drag)` 做法。
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use toktok_core::Database;
+use toktok_core::AppSettings;
 use toktok_core::model::{TAG_PALETTE, color_to_hex};
-use toktok_core::repo::{self, TagCount};
+use toktok_store::{Store, TagCount};
 
 use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};
 use crate::theme_ext as tx;
 
-const WIN_W: f32 = 440.0;
-const WIN_H: f32 = 560.0;
+// 组件库的 Switch / NumberInput 比自绘控件更高更宽，窗口相应放宽
+const WIN_W: f32 = 460.0;
+const WIN_H: f32 = 600.0;
 const NAV_W: f32 = 104.0;
 const HEADER_H: f32 = 34.0;
 
@@ -55,8 +59,8 @@ impl Section {
 pub fn open_or_focus(
     handle: &mut Option<AnyWindowHandle>,
     cx: &mut App,
-    db: Database,
-    store: Entity<SettingsStore>,
+    store: Store,
+    settings: Entity<SettingsStore>,
 ) {
     if let Some(existing) = *handle {
         if existing
@@ -80,7 +84,7 @@ pub fn open_or_focus(
     };
 
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| SettingsWindow::new(window, cx, db, store))
+        cx.new(|cx| SettingsWindow::new(window, cx, store, settings))
     });
 
     match opened {
@@ -96,12 +100,18 @@ pub fn open_or_focus(
 }
 
 pub struct SettingsWindow {
-    db: Database,
-    store: Entity<SettingsStore>,
+    store: Store,
+    settings: Entity<SettingsStore>,
     section: Section,
     tags: Vec<TagCount>,
     /// 新建标签输入框
     new_tag: Entity<InputState>,
+    /// 番茄钟四个时长参数。用组件库的 `NumberInput`（自带 −/＋）绑定，
+    /// 越界钳制仍由 `AppSettings::edit` 统一做，输入框只负责把文本变成数字。
+    num_focus: Entity<InputState>,
+    num_short: Entity<InputState>,
+    num_long: Entity<InputState>,
+    num_rounds: Entity<InputState>,
     /// 正在改名的标签：`(tag_id, 输入框)`
     rename: Option<(String, Entity<InputState>)>,
     /// 展开调色板的标签
@@ -116,8 +126,8 @@ impl SettingsWindow {
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
-        db: Database,
-        store: Entity<SettingsStore>,
+        store: Store,
+        settings: Entity<SettingsStore>,
     ) -> Self {
         let new_tag = cx.new(|cx| InputState::new(window, cx).placeholder("新标签名称，回车创建"));
 
@@ -131,18 +141,40 @@ impl SettingsWindow {
         );
         // 另一侧（如主窗）改了设置也要立刻反映到本窗口
         subs.push(
-            cx.subscribe(&store, |this, _store, _event: &SettingsChanged, cx| {
+            cx.subscribe(&settings, |this, _store, _event: &SettingsChanged, cx| {
                 this.reload_tags(cx);
                 cx.notify();
             }),
         );
 
+        let p = settings.read(cx).get().pomodoro;
+        let (num_focus, sub) = number_field(window, cx, p.focus_mins, |s, v| {
+            s.pomodoro.focus_mins = v;
+        });
+        subs.push(sub);
+        let (num_short, sub) = number_field(window, cx, p.short_break_mins, |s, v| {
+            s.pomodoro.short_break_mins = v;
+        });
+        subs.push(sub);
+        let (num_long, sub) = number_field(window, cx, p.long_break_mins, |s, v| {
+            s.pomodoro.long_break_mins = v;
+        });
+        subs.push(sub);
+        let (num_rounds, sub) = number_field(window, cx, p.rounds_per_long_break, |s, v| {
+            s.pomodoro.rounds_per_long_break = v;
+        });
+        subs.push(sub);
+
         let mut me = Self {
-            db,
             store,
+            settings,
             section: Section::General,
             tags: Vec::new(),
             new_tag,
+            num_focus,
+            num_short,
+            num_long,
+            num_rounds,
             rename: None,
             palette_for: None,
             delete_confirm: None,
@@ -154,9 +186,20 @@ impl SettingsWindow {
     }
 
     fn reload_tags(&mut self, cx: &mut Context<Self>) {
-        let Ok(conn) = self.db.connect() else { return };
-        self.tags = repo::list_tags_with_counts(&conn).unwrap_or_default();
-        let _ = cx;
+        self.submit(
+            cx,
+            |store| async move { store.list_tags_with_counts().await },
+            |this, result, cx| {
+                match result {
+                    Ok(tags) => this.tags = tags,
+                    Err(e) => {
+                        this.error = Some(e.to_string());
+                        log::error!("读取标签失败: {e}");
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn create_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -165,18 +208,24 @@ impl SettingsWindow {
         if name.is_empty() {
             return;
         }
-        let Ok(conn) = self.db.connect() else { return };
-        match repo::create_tag(&conn, &name, None) {
-            Ok(_) => {
-                self.error = None;
-                self.new_tag
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-            }
-            // 重名等冲突把原因显示在页脚，不弹窗打断
-            Err(e) => self.error = Some(e.to_string()),
-        }
-        self.reload_tags(cx);
-        cx.notify();
+        self.submit_in(
+            window,
+            cx,
+            move |store| async move { store.create_tag(name, None).await },
+            |this, result, window, cx| {
+                match result {
+                    Ok(_) => {
+                        this.error = None;
+                        this.new_tag
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                    }
+                    // 重名等冲突把原因显示在页脚，不弹窗打断
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                this.reload_tags(cx);
+                cx.notify();
+            },
+        );
     }
 
     fn begin_rename(
@@ -194,7 +243,7 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    fn commit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some((tag_id, input)) = self.rename.clone() else {
             return;
         };
@@ -205,43 +254,112 @@ impl SettingsWindow {
             cx.notify();
             return;
         }
-        let Ok(conn) = self.db.connect() else { return };
-        match repo::rename_tag(&conn, &tag_id, &name) {
-            Ok(()) => {
-                self.rename = None;
-                self.error = None;
-                self.reload_tags(cx);
-                // 改名不影响任务数据，但主窗的标签 chip 要跟着变，广播一次
-                self.store.update(cx, |store, cx| store.notify_changed(cx));
-                let _ = window;
-            }
-            Err(e) => self.error = Some(e.to_string()),
-        }
-        cx.notify();
+        self.submit(
+            cx,
+            move |store| async move { store.rename_tag(tag_id, name).await },
+            |this, result, cx| {
+                match result {
+                    Ok(()) => {
+                        this.rename = None;
+                        this.error = None;
+                        this.reload_tags(cx);
+                        // 改名不影响任务数据，但主窗的标签 chip 要跟着变，广播一次
+                        this.settings
+                            .update(cx, |store, cx| store.notify_changed(cx));
+                    }
+                    Err(e) => this.error = Some(e.to_string()),
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn set_tag_color(&mut self, cx: &mut Context<Self>, tag_id: &str, hex: u32) {
-        let Ok(conn) = self.db.connect() else { return };
-        if let Err(e) = repo::set_tag_color(&conn, tag_id, Some(&color_to_hex(hex))) {
-            self.error = Some(e.to_string());
-        } else {
-            self.palette_for = None;
-            self.error = None;
-            self.reload_tags(cx);
-        }
-        cx.notify();
+        let id = tag_id.to_string();
+        let color = color_to_hex(hex);
+        self.submit(
+            cx,
+            move |store| async move { store.set_tag_color(id, Some(color)).await },
+            |this, result, cx| {
+                match result {
+                    Err(e) => this.error = Some(e.to_string()),
+                    Ok(()) => {
+                        this.palette_for = None;
+                        this.error = None;
+                        this.reload_tags(cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn delete_tag(&mut self, cx: &mut Context<Self>, tag_id: &str) {
-        let Ok(conn) = self.db.connect() else { return };
-        if let Err(e) = repo::delete_tag(&conn, tag_id) {
-            self.error = Some(e.to_string());
-        } else {
-            self.delete_confirm = None;
-            self.error = None;
-            self.reload_tags(cx);
-        }
-        cx.notify();
+        let id = tag_id.to_string();
+        self.submit(
+            cx,
+            move |store| async move { store.delete_tag(id).await },
+            |this, result, cx| {
+                match result {
+                    Err(e) => this.error = Some(e.to_string()),
+                    Ok(()) => {
+                        this.delete_confirm = None;
+                        this.error = None;
+                        this.reload_tags(cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// 提交一次读写层操作（与主窗同一套桥，见 [`crate::bridge`]）。
+    fn submit<T, Fut, After>(
+        &self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Store) -> Fut + 'static,
+        after: After,
+    ) where
+        T: 'static,
+        Fut: std::future::Future<Output = toktok_core::Result<T>> + 'static,
+        After: FnOnce(&mut Self, toktok_core::Result<T>, &mut Context<Self>) + 'static,
+    {
+        crate::bridge::submit(self.store.clone(), cx, work, after);
+    }
+
+    /// [`SettingsWindow::submit`] 需要窗口的版本。
+    fn submit_in<T, Fut, After>(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(Store) -> Fut + 'static,
+        after: After,
+    ) where
+        T: 'static,
+        Fut: std::future::Future<Output = toktok_core::Result<T>> + 'static,
+        After: FnOnce(&mut Self, toktok_core::Result<T>, &mut Window, &mut Context<Self>) + 'static,
+    {
+        crate::bridge::submit_in(self.store.clone(), window, cx, work, after);
+    }
+
+    /// 组件库的 `Switch` 是受控组件：回调只给「想要的新值」，写回由我们做。
+    fn switch(
+        &self,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        on: bool,
+        apply: impl Fn(&mut AppSettings, bool) + 'static,
+    ) -> Switch {
+        let weak = cx.entity().downgrade();
+        Switch::new(id).checked(on).with_size(Size::Small).on_click(
+            move |checked: &bool, _window, cx: &mut App| {
+                let value = *checked;
+                let _ = weak.update(cx, |this, cx| {
+                    this.settings
+                        .update(cx, |store, cx| store.edit(cx, |s| apply(s, value)));
+                });
+            },
+        )
     }
 
     // ------------------------------------------------------------------
@@ -365,7 +483,7 @@ impl SettingsWindow {
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> Div {
-        let s = self.store.read(cx).get();
+        let s = self.settings.read(cx).get();
         div()
             .flex()
             .flex_col()
@@ -374,32 +492,19 @@ impl SettingsWindow {
             .child(setting_row(
                 "始终置顶",
                 "让窗口浮在其他应用之上",
-                switch(
-                    "switch-topmost",
-                    s.topmost,
-                    cx.listener(|this, _, _, cx| {
-                        this.store
-                            .update(cx, |store, cx| store.edit(cx, |s| s.topmost = !s.topmost));
-                    }),
-                ),
+                self.switch(cx, "switch-topmost", s.topmost, |s, v| s.topmost = v),
             ))
             .child(setting_row(
                 "显示已完成",
                 "任务列表包含已勾选的条目",
-                switch(
-                    "switch-completed",
-                    s.show_completed,
-                    cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.edit(cx, |s| s.show_completed = !s.show_completed)
-                        });
-                    }),
-                ),
+                self.switch(cx, "switch-completed", s.show_completed, |s, v| {
+                    s.show_completed = v
+                }),
             ))
     }
 
     fn render_pomodoro(&self, cx: &mut Context<Self>) -> Div {
-        let s = self.store.read(cx).get();
+        let s = self.settings.read(cx).get();
         let p = s.pomodoro;
 
         div()
@@ -410,87 +515,36 @@ impl SettingsWindow {
             .child(setting_row(
                 "专注",
                 "1 – 180",
-                stepper(
-                    "step-focus",
-                    p.focus_mins,
-                    "分",
-                    cx,
-                    |this, delta, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.edit(cx, |s| {
-                                s.pomodoro.focus_mins = bump(s.pomodoro.focus_mins, delta, 1, 180)
-                            })
-                        });
-                    },
-                ),
+                NumberInput::new(&self.num_focus)
+                    .with_size(Size::Small)
+                    .w(px(112.0)),
             ))
             .child(setting_row(
                 "短休息",
                 "1 – 60",
-                stepper(
-                    "step-short",
-                    p.short_break_mins,
-                    "分",
-                    cx,
-                    |this, delta, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.edit(cx, |s| {
-                                s.pomodoro.short_break_mins =
-                                    bump(s.pomodoro.short_break_mins, delta, 1, 60)
-                            })
-                        });
-                    },
-                ),
+                NumberInput::new(&self.num_short)
+                    .with_size(Size::Small)
+                    .w(px(112.0)),
             ))
             .child(setting_row(
                 "长休息",
                 "1 – 120",
-                stepper(
-                    "step-long",
-                    p.long_break_mins,
-                    "分",
-                    cx,
-                    |this, delta, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.edit(cx, |s| {
-                                s.pomodoro.long_break_mins =
-                                    bump(s.pomodoro.long_break_mins, delta, 1, 120)
-                            })
-                        });
-                    },
-                ),
+                NumberInput::new(&self.num_long)
+                    .with_size(Size::Small)
+                    .w(px(112.0)),
             ))
             .child(setting_row(
                 "长休间隔",
                 "连续几轮专注后长休息",
-                stepper(
-                    "step-rounds",
-                    p.rounds_per_long_break,
-                    "轮",
-                    cx,
-                    |this, delta, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.edit(cx, |s| {
-                                s.pomodoro.rounds_per_long_break =
-                                    bump(s.pomodoro.rounds_per_long_break, delta, 1, 12)
-                            })
-                        });
-                    },
-                ),
+                NumberInput::new(&self.num_rounds)
+                    .with_size(Size::Small)
+                    .w(px(112.0)),
             ))
             .child(section_title("提醒"))
             .child(setting_row(
                 "系统通知",
                 "每个阶段结束时弹桌面通知",
-                switch(
-                    "switch-notify",
-                    p.notify,
-                    cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |store, cx| {
-                            store.edit(cx, |s| s.pomodoro.notify = !s.pomodoro.notify)
-                        });
-                    }),
-                ),
+                self.switch(cx, "switch-notify", p.notify, |s, v| s.pomodoro.notify = v),
             ))
     }
 
@@ -543,13 +597,13 @@ impl SettingsWindow {
                         .child(small_button(
                             SharedString::from(format!("tag-del-cancel-{}", tag.id)),
                             "取消",
-                            tx::TEXT_MUTED,
+                            false,
                             cancel,
                         ))
                         .child(small_button(
                             SharedString::from(format!("tag-del-confirm-{}", tag.id)),
                             "删除",
-                            tx::DANGER,
+                            true,
                             cx.listener(move |this, _, _, cx| {
                                 this.delete_tag(cx, &del_id);
                             }),
@@ -594,13 +648,13 @@ impl SettingsWindow {
                     .child(small_button(
                         SharedString::from(format!("tag-rename-save-{}", tag.id)),
                         "保存",
-                        tx::ACCENT,
-                        cx.listener(|this, _, window, cx| this.commit_rename(window, cx)),
+                        false,
+                        cx.listener(|this, _, _window, cx| this.commit_rename(cx)),
                     ))
                     .child(small_button(
                         SharedString::from(format!("tag-rename-cancel-{}", tag.id)),
                         "取消",
-                        tx::TEXT_MUTED,
+                        false,
                         cx.listener(|this, _, _, cx| {
                             this.rename = None;
                             cx.notify();
@@ -630,7 +684,7 @@ impl SettingsWindow {
                     .child(small_button(
                         SharedString::from(format!("tag-rename-{}", tag.id)),
                         "✎",
-                        tx::TEXT_FAINT,
+                        false,
                         cx.listener(move |this, _, window, cx| {
                             this.begin_rename(window, cx, &for_rename, &name);
                         }),
@@ -638,7 +692,7 @@ impl SettingsWindow {
                     .child(small_button(
                         SharedString::from(format!("tag-delete-{}", tag.id)),
                         "✕",
-                        tx::TEXT_FAINT,
+                        true,
                         cx.listener(move |this, _, _, cx| {
                             this.delete_confirm = Some(del_id.clone());
                             this.palette_for = None;
@@ -727,11 +781,6 @@ impl Render for SettingsWindow {
 // 小构件
 // ---------------------------------------------------------------------------
 
-fn bump(value: u32, delta: i32, min: u32, max: u32) -> u32 {
-    let next = i64::from(value) + i64::from(delta);
-    (next.clamp(i64::from(min), i64::from(max))) as u32
-}
-
 fn section_title(text: &'static str) -> Div {
     div()
         .mt_2()
@@ -765,103 +814,41 @@ fn setting_row(label: &'static str, hint: &'static str, control: impl IntoElemen
         .child(control)
 }
 
-fn switch(
-    id: &'static str,
-    on: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_shrink_0()
-        .cursor_pointer()
-        .w(px(34.0))
-        .h(px(18.0))
-        .px(px(2.0))
-        .rounded_full()
-        .bg(rgb(if on { tx::ACCENT } else { 0xD9DCE1 }))
-        .flex()
-        .items_center()
-        .when(on, |d| d.justify_end())
-        .when(!on, |d| d.justify_start())
-        .on_click(on_click)
-        .child(div().size(px(14.0)).rounded_full().bg(rgb(0xFFFFFF)))
-}
-
-fn stepper<F>(
-    id: &'static str,
-    value: u32,
-    unit: &'static str,
-    cx: &mut Context<SettingsWindow>,
-    on_delta: F,
-) -> Div
-where
-    F: Fn(&mut SettingsWindow, i32, &mut Window, &mut Context<SettingsWindow>) + Clone + 'static,
-{
-    let minus = on_delta.clone();
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .child(step_button(
-            SharedString::from(format!("{id}-minus")),
-            "−",
-            cx.listener(move |this, _, window, cx| minus(this, -1, window, cx)),
-        ))
-        .child(
-            div()
-                .w(px(52.0))
-                .text_sm()
-                .text_color(tx::rgba(tx::TEXT))
-                .child(format!("{value} {unit}")),
-        )
-        .child(step_button(
-            SharedString::from(format!("{id}-plus")),
-            "+",
-            cx.listener(move |this, _, window, cx| on_delta(this, 1, window, cx)),
-        ))
-}
-
-fn step_button(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .size(px(22.0))
-        .rounded_md()
-        .border_1()
-        .border_color(tx::rgba(tx::BORDER))
-        .bg(tx::rgba(tx::BG_BTN))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_sm()
-        .text_color(tx::rgba(tx::TEXT_MUTED))
-        .hover(|s| s.bg(tx::rgba(tx::BG_BTN_HOVER)))
-        .on_click(on_click)
-        .child(label)
-}
-
 fn small_button(
     id: impl Into<ElementId>,
     label: &'static str,
-    color: u32,
+    danger: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_shrink_0()
-        .cursor_pointer()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_xs()
-        .text_color(tx::rgba(color))
-        .hover(|s| s.bg(tx::rgba(tx::BG_BTN_HOVER)))
-        .on_click(on_click)
-        .child(label)
+) -> Button {
+    let button = Button::new(id.into())
+        .label(label)
+        .ghost()
+        .xsmall()
+        .on_click(on_click);
+    if danger { button.danger() } else { button }
+}
+
+/// 绑定一个整数字段：`NumberInput` 负责 −/＋ 与文本输入，这里只做
+/// 「文本 → 数字 → 写设置」，越界钳制交给 `AppSettings::edit`（REQ-0005 AC-3）。
+fn number_field(
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+    initial: u32,
+    apply: impl Fn(&mut AppSettings, u32) + 'static,
+) -> (Entity<InputState>, Subscription) {
+    let input = cx.new(|cx| {
+        let mut state = InputState::new(window, cx);
+        state.set_value(initial.to_string(), window, cx);
+        state
+    });
+    let sub = cx.subscribe_in(&input, window, move |this, input, event, _window, cx| {
+        if matches!(event, InputEvent::Change) {
+            let text = input.read(cx).value().to_string();
+            if let Ok(v) = text.trim().parse::<u32>() {
+                this.settings
+                    .update(cx, |store, cx| store.edit(cx, |s| apply(s, v)));
+            }
+        }
+    });
+    (input, sub)
 }

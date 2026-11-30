@@ -6,9 +6,12 @@
 
 - ✅ 允许：`cargo fmt --all`、`cargo fmt --all -- --check`
 - ⚠️ 受限：`cargo check` —— **仅在阶段验收时执行一次**，由人工确认，不产出二进制
+- ⚠️ 受限：`cargo test -p toktok-store` —— 同样只在阶段验收时执行。理由：读写层的三类
+  失败（`Runtime` 在 async 上下文里 drop、`Store::open` 的 `block_on`、`in_list` 的所有权）
+  `cargo check` 全都发现不了，只能真跑一次临时库；但每次都要跑全量仍是 CI 的职责
 - ⚠️ 受限：`cargo build --release -p toktok-app` —— **仅打发布包时执行**，由人工确认；
   CI 侧没有可用 Windows runner，发布二进制只能本机出（`windows-check.yml` 的托管 runner 长挂 queued）
-- ❌ 禁止：`cargo build`（debug）、`cargo run`、`cargo test`、`cargo clippy`（这些一律走 CI）
+- ❌ 禁止：`cargo build`（debug）、`cargo run`、`cargo clippy`（这些一律走 CI）
 
 理由见 [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md)。动机有两条：
 1. 保持本地与 CI 的结果一致，避免"本机能跑、CI 挂"；

@@ -28,61 +28,66 @@ related: [REQ-0004, ADR-0003]
 | 层 | crate | 职责 | 依赖 |
 |---|---|---|---|
 | 显示层 | `crates/app` | gpui 视图、交互、订阅 | `core`（类型）+ `store`（接口） |
-| 读写层 | `crates/store` | `Db` 生命周期、tokio runtime、命令循环、全部查询实现 | `core` + `toasty` + `tokio` |
-| 模型层 | `crates/core` | `#[derive(Model)]` 定义、纯业务规则（排序键、标签颜色派生、导出 DTO） | `toasty`（仅宏与类型），无 IO |
+| 读写层 | `crates/store` | `Db` 生命周期、tokio runtime、`#[derive(Model)]` 实体、全部查询实现 | `core` + `toasty` + `tokio` |
+| 模型层 | `crates/core` | 领域类型、纯业务规则（排序键、标签颜色派生、设置解析、导出 DTO） | 无 IO、无 toasty、无 gpui |
+
+实体定义（`#[derive(Model)]`）留在读写层而不是模型层：`toasty` 的宏会引入
+`Deferred` 之类的字段类型，把它们带进 core 会让「纯领域类型」这层名不副实。
+读取时由 store 把实体转成 core 的 `Task` / `Vault` / `Tag`，toasty 的类型不出 `crates/store`。
 
 ### 读写层的形状
 
-`Store` 持有后台线程 + tokio runtime + 独占的 `Db`；对外只暴露 async 方法，
-内部把每次调用变成一条 `Command` 投进 channel，用 `oneshot` 取回结果：
+`Store` 持有 tokio runtime 与独占的 `Db`（`Arc<Mutex<Db>>`，锁保证「同一时刻只有一个
+`&mut Db`」），对外只暴露 async 方法，内部把每次调用 `spawn` 到自己的 runtime：
 
 ```rust
-pub struct Store { tx: UnboundedSender<Command> }
+#[derive(Clone)]
+pub struct Store {
+    rt: Handle,
+    db: Arc<Mutex<Db>>,
+    _runtime: Arc<RuntimeGuard>,   // 见下文「踩坑 2」
+}
 
 impl Store {
-    /// 起后台线程；runtime 与 Db 都留在那条线程里，UI 线程永不接触 Db
-    pub fn spawn(db_path: PathBuf) -> Result<Self>;
+    async fn run<T, F, Fut>(&self, f: F) -> Result<T>
+    where F: FnOnce(Arc<Mutex<Db>>) -> Fut + Send + 'static { .. }
 
     pub async fn list_tasks(&self, filter: TaskFilter) -> Result<Vec<Task>> {
-        let (reply, rx) = oneshot::channel();
-        self.tx.send(Command::ListTasks { filter, reply })?;
-        rx.await?
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::list_tasks(&mut db, &filter).await
+        })
+        .await
     }
 }
 ```
 
-后台线程里：
-
-```rust
-runtime.block_on(async move {
-    let mut db = Db::builder().models(models!(..)).connect(url).await?;
-    MIGRATIONS.apply(&db).await?;
-    while let Some(cmd) = rx.recv().await {
-        match cmd {
-            Command::ListTasks { filter, reply } => { let _ = reply.send(query(&mut db, filter).await); }
-            ..
-        }
-    }
-})
-```
+**为什么不是命令通道 + 常驻线程**：初稿设计的是「一条 `Command` 进 mpsc + `oneshot` 取回执」，
+实施时确认 `Db: Send + Sync` 且 `Mutex<Db>` 已足够表达独占语义，通道只会多一条线程、
+一个 20 多分支的 `enum Command` 和一层手写分发，收益为零。`rt.spawn` 本身就是那个「投递」动作。
 
 ### 显示层的形状
 
-UI 回调只做两件事：发命令、把结果写回自身状态。
+UI 回调只做两件事：发起请求、把结果写回自身状态。两个动作收在 `crates/app/src/bridge.rs`：
 
 ```rust
-let store = self.store.clone();
-cx.spawn(async move |this, cx| {
-    let tasks = store.list_tasks(filter).await;
-    this.update(cx, |view, cx| {
-        view.tasks = tasks.unwrap_or_default();
-        cx.notify();
-    });
-}).detach();
+pub(crate) fn submit<T, R, Fut, After>(store, cx, work, after) {
+    cx.spawn(async move |this, cx| {
+        let out = work(store).await;
+        let _ = this.update(cx, |this, cx| after(this, out, cx));
+    })
+    .detach();
+}
 ```
 
 `cx.spawn` 的 future 跑在 gpui 的 foreground executor 上，await 期间不阻塞渲染线程，
 回执到达后回到 UI 线程更新——这是 gpui 官方支持的模式，不需要额外线程同步原语。
+`update` 返回 `Err` 表示窗口已关、实体已释放，直接吞掉。
+
+读取侧额外做了一件事：**一次取回整份视图快照**（`Store::load_snapshot`），
+清单 / 标签 / 计数 / 任务 / 专注统计六个查询放在同一次 `run` 里，只锁一次 `Db`、只跨线程一次。
+UI 每次重载只有一个 await，也就不会出现「清单已换、任务还是旧的」这种半新半旧的渲染。
+并发保护用代数（`data_gen`）：快照回来时代数已变说明期间发起过更新的刷新，直接丢弃。
 
 ## 实测依据
 
@@ -99,6 +104,25 @@ cx.spawn(async move |this, cx| {
 | 级联删除 | ✓ 删 vault 后 tasks 归零 |
 | **中间表（多对多）** | **✗ 删 task 后 `task_tags` 残留**，必须显式删 |
 | 唯一约束冲突 | 返回 `UNIQUE constraint failed: tags.name: Error code 2067`，需在 store 层映射成 `Error::Conflict` |
+
+## 实施中踩到的三个坑
+
+以下三条都是实施阶段才发现、且都会在真机上直接炸掉的问题，记在此处避免重犯。
+
+**1. `in_list` 只接受 `Vec<T>`，不接受 `&Vec<T>`。**
+`Path::in_list(rhs: impl IntoExpr<List<U>>)`，而 `IntoExpr<List<T>>` 只对 `Vec<U>` 实现。
+传 `&vec` 报 `the trait bound &Vec<String>: IntoExpr<List<String>> is not satisfied`。
+标签过滤、级联删除的 id 集合都要**交出所有权**（必要时 `clone()`）。
+
+**2. `Runtime` 不能在异步上下文里 drop。**
+`Runtime` 的析构会阻塞等待 worker 退出，在 `#[tokio::test]` 或任何 async 上下文里
+直接 panic：`Cannot drop a runtime in a context where blocking is not allowed`。
+`Store` 内部用 `RuntimeGuard` 包一层，`Drop` 时调 `shutdown_background()`——不等待、不阻塞。
+
+**3. `Store::open` 不能在异步上下文里调用。**
+它内部 `Runtime::block_on` 跑迁移，在 async 上下文里同样 panic。
+因此提供 `Store::open_async`（用 `handle.spawn(...).await` 代替 `block_on`）给测试与嵌入方；
+`open` 只留给 `main`——那时窗口还没建，阻塞是安全的。
 
 ## 代价
 
@@ -120,7 +144,9 @@ cx.spawn(async move |this, cx| {
 
 ## 影响
 
-- 新增 `crates/store`；`crates/core` 去掉 `db.rs` 的连接管理，只留 Model 与规则
-- `rusqlite` 从直接依赖降为 toasty 的传递依赖（0.32 → 0.40，由 toasty 决定）
-- 现有 17 个集成测试改为 `#[tokio::test]`，直接对 `Store` 断言，不需要 gpui
-- 导出逻辑留在 core（纯数据变换），由显示层调用后写文件
+- 新增 `crates/store`；`crates/core` 删掉 `db.rs` / `repo.rs`，只留 Model、设置与导出规则
+- `rusqlite` 从 `[workspace.dependencies]` 中移除（toasty 的 SQLite 驱动自带，版本由 toasty 决定）
+- 原 `core/tests/core_flow.rs`（17 个直连 rusqlite 的用例）替换为 `store/tests/store_flow.rs`
+  的 9 个 `#[tokio::test]` 用例：粒度更粗但覆盖同一组行为（CRUD / OR 过滤 / 级联 / 冲突 / 导出 / 快照）
+- 导出逻辑留在 core（纯数据变换），由显示层拿到 `ExportFile` 后自行写文件
+- 插件也随之依赖 `toktok-store`：番茄钟记录同样经读写层落库，插件不再自己连库

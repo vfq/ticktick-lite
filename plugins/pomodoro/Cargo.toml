@@ -8,6 +8,7 @@ description = "Pomodoro timer plugin for Toktok"
 # 版本与特性一律在根 Cargo.toml 的 [workspace.dependencies] 中维护
 [dependencies]
 toktok-core.workspace = true
+toktok-store.workspace = true
 gpui-kit.workspace = true
 notify-rust.workspace = true
 log.workspace = true

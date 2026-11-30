@@ -1,5 +1,10 @@
-//! 自绘标题栏：拖动区 + 番茄钟入口 / 设置 / 置顶 / 最小化到托盘 / 关闭（隐藏到托盘）。
+//! 自绘标题栏：拖动区 + 番茄钟入口 / 设置 / 置顶 / 最小化到托盘。
+//!
+//! 按钮全部换成组件库的 `Button`（Ghost + XSmall）：悬停底色、焦点环、
+//! 无障碍角色都由组件负责，不用再自己维护 hover 态。
 
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -9,7 +14,6 @@ use super::RootView;
 
 pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<RootView>) -> Div {
     let topmost = view.settings.read(cx).get().topmost;
-    let pin_color = if topmost { tx::ACCENT } else { tx::TEXT_FAINT };
 
     let bar = div()
         .h(px(tx::TITLEBAR_H))
@@ -17,13 +21,14 @@ pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<R
         .flex()
         .flex_row()
         .items_center()
+        .pr_1()
         .border_b_1()
         .border_color(tx::rgba(tx::BORDER))
         .bg(tx::rgba(tx::BG_SUB))
         .child(
             // 拖动区：用 window_control_area 走平台的 WM_NCHITTEST → HTCAPTION。
             // 不能用 window.start_window_move()——gpui-pre 在 Windows 后端把该方法
-            // 实现成了空函数（BUG-0001）。
+            // 实现成了空函数（BUG-0001）。按钮必须放在拖动区**外**，否则点击被吞。
             div()
                 .id("titlebar-drag")
                 .flex_1()
@@ -49,52 +54,65 @@ pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<R
     #[cfg(feature = "pomodoro")]
     let bar = {
         let (label, ticking) = view.pomodoro_entry(cx);
-        let color = if ticking { tx::DANGER } else { tx::TEXT_MUTED };
         bar.child(
-            titlebar_button("btn-pomodoro", label, color)
+            Button::new("btn-pomodoro")
+                .label(label)
+                .ghost()
+                .xsmall()
+                // 计时中强调色，Idle 时低调
+                .when(ticking, |b| {
+                    b.text_color(tx::rgba(tx::DANGER))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .tooltip("番茄钟")
                 .on_click(cx.listener(|this, _, _window, cx| this.toggle_pomodoro(cx))),
         )
     };
 
     bar.child(
-        titlebar_button("btn-settings", "⚙".to_string(), tx::TEXT_FAINT)
+        Button::new("btn-settings")
+            .label("⚙")
+            .ghost()
+            .xsmall()
+            .tooltip("设置")
             .on_click(cx.listener(|this, _, _window, cx| this.open_settings(cx))),
     )
     .child(
-        titlebar_button("btn-pin", "置顶".to_string(), pin_color).on_click(cx.listener(
-            |this, _, _window, cx| {
+        Button::new("btn-pin")
+            .label("置顶")
+            .ghost()
+            .xsmall()
+            .when(topmost, |b| b.text_color(tx::rgba(tx::ACCENT)))
+            .tooltip(if topmost {
+                "取消置顶"
+            } else {
+                "始终置顶"
+            })
+            .on_click(cx.listener(|this, _, _window, cx| {
                 this.settings
                     .update(cx, |store, cx| store.edit(cx, |s| s.topmost = !s.topmost));
-            },
-        )),
+            })),
     )
     .child(
-        titlebar_button("btn-hide", "—".to_string(), tx::TEXT_MUTED).on_click(cx.listener(
-            |this, _, window, cx| {
+        Button::new("btn-hide")
+            .label("—")
+            .ghost()
+            .xsmall()
+            .tooltip("最小化到托盘")
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.hide_to_tray(window, cx);
-            },
-        )),
+            })),
     )
     .child(
-        titlebar_button("btn-close", "✕".to_string(), tx::TEXT_MUTED).on_click(cx.listener(
-            |this, _, window, cx| {
-                // 关闭按钮 = 最小化到托盘（退出走托盘菜单）
+        // 关闭按钮 = 最小化到托盘（退出走托盘菜单）
+        Button::new("btn-close")
+            .label("✕")
+            .ghost()
+            .xsmall()
+            .danger()
+            .tooltip("隐藏到托盘")
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.hide_to_tray(window, cx);
-            },
-        )),
+            })),
     )
-}
-
-fn titlebar_button(id: &'static str, label: impl Into<SharedString>, color: u32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .px_2()
-        .h_full()
-        .flex()
-        .items_center()
-        .text_xs()
-        .text_color(rgb(color))
-        .hover(|s| s.bg(tx::rgba(tx::BG_HOVER)).text_color(tx::rgba(tx::TEXT)))
-        .child(label.into())
 }

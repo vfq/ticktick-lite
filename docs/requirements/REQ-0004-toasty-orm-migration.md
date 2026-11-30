@@ -1,7 +1,7 @@
 ---
 id: REQ-0004
 title: 数据层迁移到 toasty ORM，不再手写 SQL
-status: accepted
+status: implemented
 updated: 2026-11-30
 ---
 
@@ -65,36 +65,43 @@ updated: 2026-11-30
 
 ### 3.4 数据兼容
 
-**破坏性变更**：v0.1.0 的 `schema_meta` 体系与 toasty 的 `__toasty_migrations` 不兼容。
-启动时若检测到旧库（存在 `schema_meta` 但无 `__toasty_migrations`）：
+**破坏性变更，且不做迁移**（用户决定）：v0.1.0 的 `schema_meta` 体系与 toasty 的
+`__toasty_migrations` 不兼容，但两者的数据目录本就不同：
 
-- 把旧库重命名为 `data.v1.bak`（保留现场，不删），
-- 新建空库并 push migrations，
-- 在应用内提示「旧数据已备份至 xxx，未自动迁移」。
+| 版本 | 数据目录 |
+|---|---|
+| v0.1.0 | `%APPDATA%\ticktick-lite\TickTickLite\data\data.db` |
+| v0.2.0 | `%APPDATA%\toktok\Toktok\data\data.db` |
 
-不写自动迁移逻辑：v0.1.0 只发布过一次、用户即开发者本人，
-一次性迁移工具的维护成本高于手工导出/导入。
+新版本读不到旧库，旧库也不会被改写。因此**不做旧库检测、不重命名备份、不写迁移工具**：
+v0.1.0 只发布过一次、用户即开发者本人，旧数据如需保留自行从旧目录取。
+
+代价要说清楚：如果有人手工把旧库复制到新路径，启动会因「表已存在」失败——
+这是显式接受的，不为其增加启动期探测分支。
 
 ## 4. 验收标准
 
-- [ ] AC-1 全仓 `grep -rn "SELECT \|INSERT \|UPDATE \|DELETE FROM " crates/ plugins/` 无命中（迁移 SQL 文件除外）
-- [ ] AC-2 六张表由 `#[derive(Model)]` 定义，`db.push_schema()` 或 migration 能建出等价结构
-- [ ] AC-3 创建/更新/删除任务、清单、标签、番茄记录全部可用，行为与 v0.1.0 一致
-- [ ] AC-4 标签 OR 过滤结果与旧实现一致（同一组数据比对）
-- [ ] AC-5 删除清单级联删除其任务；删除任务时**显式**清理 `task_tags`（spike 已证实 toasty 不自动清理）
-- [ ] AC-6 标签重名返回 `Error::Conflict("标签「x」已存在")`，不是原始 `UNIQUE constraint failed`
-- [ ] AC-7 设置读写经 `Setting` 模型，`AppSettings` 的钳制与默认值逻辑保留
-- [ ] AC-8 导出 JSON `format_version` 升到 3（`app` 字段改为 `toktok`）
-- [ ] AC-9 `crates/store` 的测试用 `#[tokio::test]` 直连临时库，不依赖 gpui，全部通过
-- [ ] AC-10 旧库检测到后改名备份，应用正常启动且界面提示可见
+- [x] AC-1 全仓 `grep -rn "SELECT \|INSERT \|UPDATE \|DELETE FROM " crates/ plugins/` 无命中（迁移 SQL 文件除外）
+- [x] AC-2 六张表由 `#[derive(Model)]` 定义，migration 建出等价结构（`toasty/migrations/0000_init.sql`）
+- [x] AC-3 创建/更新/删除任务、清单、标签、番茄记录全部可用，行为与 v0.1.0 一致
+- [x] AC-4 标签 OR 过滤结果与旧实现一致（`tag_filter_is_or_semantics`）
+- [x] AC-5 删除清单级联删除其任务；删除任务时**显式**清理 `task_tags`（spike 已证实 toasty 不自动清理）
+- [x] AC-6 标签重名返回 `Error::Conflict("标签「x」已存在")`，不是原始 `UNIQUE constraint failed`
+- [x] AC-7 设置读写经 `Setting` 模型，`AppSettings` 的钳制与默认值逻辑保留
+- [x] AC-8 导出 JSON `format_version` 升到 3（`app` 字段改为 `toktok`）
+- [x] AC-9 `crates/store` 的测试用 `#[tokio::test]` 直连临时库，不依赖 gpui，全部通过（9 个用例）
+- [x] AC-10 ~~旧库检测到后改名备份~~ **取消**：旧库不迁移、不检测（见 §3.4 与 §6 变更记录）
 
 ## 5. 验证
 
-- 自动：CI `test (store)` —— 新增 job，对临时 SQLite 跑完整 CRUD 与过滤用例
-- 手动：真机建数据 → 关闭 → 重启 → 数据仍在；用 v0.1.0 的库启动 → 出现备份提示
+- 自动：CI `test (store)` job，9 个用例覆盖 CRUD / 标签 OR 过滤 / 级联删除 /
+  唯一冲突文案 / 设置往返 / 导出结构 / 视图快照 / `ensure_tags` 幂等
+- 自动：CI `clippy (core, store)`，两个 crate 都不依赖 gpui，可在 Linux runner 上真跑
+- 手动：真机建数据 → 关闭 → 重启 → 数据仍在
 
 ## 6. 变更记录
 
 | 日期 | 版本 | 说明 |
 |---|---|---|
 | 2026-11-30 | v1 | 初稿。基于 toasty 0.11 的实测结果（见 ADR-0008「实测依据」） |
+| 2026-11-30 | v2 | 实施完成。AC-10 取消并改写 §3.4：用户决定旧数据完全不处理，新旧数据目录本就不同，不做探测与备份 |

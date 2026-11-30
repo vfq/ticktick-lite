@@ -1,17 +1,17 @@
 # Toktok（Toktok）
 
-仿 TickTick 的 Windows 桌面悬浮小窗 Todo 应用，使用 **Rust 1.100 + gpui + GPUI Kit（gpui-component）** 构建，数据存储在本地 SQLite。
+仿 TickTick 的 Windows 桌面悬浮小窗 Todo 应用，使用 **Rust 1.100 + gpui + GPUI Kit（gpui-component）** 构建，数据经 **toasty ORM** 存在本地 SQLite。
 
 ## 功能
 
 | 功能 | 说明 |
 |---|---|
-| 桌面悬浮小窗 | 380×620 无边框小窗，自绘标题栏可拖动；「置顶」按钮切换始终置顶；关闭按钮最小化到系统托盘 |
+| 桌面悬浮小窗 | 420×700 无边框小窗，自绘标题栏可拖动；「置顶」按钮切换始终置顶；关闭按钮最小化到系统托盘 |
 | 多清单（vault） | 顶部横向 chip 行切换清单（全部 / 各清单 / 新建），chip 上显示该清单进行中任务数，右侧提供重命名与删除 |
 | 任务标签 | 任务可带任意多个标签：编辑器里 chip 多选（也可直接输入新标签回车即建即选）；每个标签有稳定颜色（新建时按名字派生，可在设置里改）；点任务行标签即按该标签筛选，顶部出现可移除的筛选条 |
 | 任务列表 | 按优先级分组（高 / 中 / 低 / 无），组头带计数；行内左侧色条 + 圆点双编码优先级，右侧显示番茄数与累计专注时长 |
-| 设置窗口 | 独立窗口（440×560），三个分区：常规（置顶 / 显示已完成）、番茄钟（专注 / 短休 / 长休 / 长休间隔 / 系统通知）、标签（新建 / 改名 / 改色 / 删除）。改动即时保存并同步到主窗，无「保存」按钮 |
-| JSON 导出 | 将指定 vault 的全部**已完成**任务导出为 JSON（`format_version: 2`，标签带颜色；含时间戳、关联番茄钟记录与累计专注时长） |
+| 设置窗口 | 独立窗口（460×600），三个分区：常规（置顶 / 显示已完成）、番茄钟（专注 / 短休 / 长休 / 长休间隔 / 系统通知）、标签（新建 / 改名 / 改色 / 删除）。改动即时保存并同步到主窗，无「保存」按钮 |
+| JSON 导出 | 将指定 vault 的全部**已完成**任务导出为 JSON（`format_version: 3`，标签带颜色；含时间戳、关联番茄钟记录与累计专注时长） |
 | 番茄钟插件 | 默认收起的浮层，点标题栏 🍅 展开为右下角卡片；专注 / 短休 / 长休时长与长休间隔均可在设置里改；可从任务行「▶」关联任务发起专注；完成/放弃均落库，阶段结束弹 Windows 系统通知 |
 | 系统托盘 | 托盘菜单：显示窗口 / 退出；单击托盘图标还原窗口 |
 
@@ -29,12 +29,13 @@
 ```bash
 cargo run -p toktok-app          # 调试运行（首次编译 gpui 约需 10+ 分钟）
 cargo build --release              # 发布构建
-cargo test -p toktok-core        # 数据层单元测试（不依赖 gpui，秒级）
+cargo test -p toktok-core        # 设置解析等纯函数单测（不依赖 gpui，秒级）
+cargo test -p toktok-store       # 读写层集成测试（临时 SQLite，不依赖 gpui）
 cargo check --workspace            # 全工作区编译检查（含 app / 插件）
 cargo check -p toktok-app --no-default-features   # 无番茄钟插件构建
 ```
 
-> 本仓库的 CI 只覆盖**跨平台**部分（`cargo fmt` / core 的 clippy 与测试 / docs 校验），
+> 本仓库的 CI 只覆盖**跨平台**部分（`cargo fmt` / core 与 store 的 clippy 与测试 / docs 校验），
 > app 与插件依赖 gpui 的 Windows 后端，只能在 Windows 上编译。原因与取舍见
 > [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md)。
 
@@ -71,18 +72,23 @@ cargo check -p toktok-app --no-default-features   # 无番茄钟插件构建
 }
 ```
 
-`format_version` 演进：`1` = `tags` 为字符串数组、无颜色；`2` = `tags` 为 `{name, color}` 对象数组（`#RRGGBB`）。
-读取方按版本分支解析。
+`format_version` 演进：`1` = `tags` 为字符串数组、无颜色；`2` = `tags` 为 `{name, color}` 对象数组（`#RRGGBB`）；
+`3` = 结构同 `2`，仅来源标识变更（`app` 由 `ticktick-lite` 改为 `toktok`）。读取方按版本分支解析。
 
 ## 项目结构
 
 ```
 crates/
-  core/      # 纯 Rust 核心：数据模型、SQLite schema、repo CRUD、JSON 导出、插件契约（可独立单测）
-  app/       # gpui 应用壳：窗口、UI、托盘、置顶、覆盖层；通过 feature `pomodoro` 装配插件
+  core/      # 纯领域层：模型、设置解析/钳制、标签颜色派生、导出 DTO、插件契约
+             # 无 IO、无 toasty、无 gpui —— 可脱离数据库单测
+  store/     # 读写层：toasty 实体与全部查询、独立 tokio runtime、编译期内嵌迁移
+             # 对外只有 async 方法与 core 的领域类型，toasty 类型不出这个 crate
+  app/       # 显示层：gpui 窗口、视图、托盘、置顶、覆盖层、异步桥（bridge.rs）
 plugins/
-  pomodoro/  # 番茄钟插件：状态机 + 面板 UI + session 落库（--no-default-features 可整体移除）
+  pomodoro/  # 番茄钟插件：状态机 + 面板 UI，记录经 toktok-store 落库
 ```
+
+依赖方向是单向的：`app → store → core`，`app → core`。反向依赖一律不允许。
 
 ## 设计说明
 
@@ -93,10 +99,11 @@ plugins/
 
 ### 界面设计要点
 
-- **380px 窄窗的取舍**：放弃左侧栏（会挤占任务区），改为顶部横向 chip 行切换清单，任务区获得完整宽度
+- **窄窗的取舍**：放弃左侧栏（会挤占任务区），改为顶部横向 chip 行切换清单，任务区获得完整宽度
 - **优先级双编码**：色条（位置 + 颜色）之外再加组头文字与圆点，避免仅靠颜色区分（色觉障碍可用）
 - **间距 / 圆角**：4px 基准刻度（4/8/12/16/24），控件 6px、卡片 12px、chip 全圆角
 - **番茄钟收口**：不占常驻区域——默认收起，点标题栏 🍅 才以右下角 320px 浮层展开；收起不打断计时，倒计时改在标题栏显示
 - **配置外置**：低频配置（置顶、显示已完成、番茄钟四项时长、标签管理）不挤占小窗，全部收进独立设置窗口
 - **托盘实现**：`tray-icon` crate + gpui 前台 executor 轮询桥（托盘代码隔离在 `tray.rs`）
-- **DB 访问**：`Database` 为路径包装，按需新建连接（WAL），可安全跨线程克隆
+- **数据访问**：显示层与读写层分离——`Store` 持独立 tokio runtime 与独占 `Db`，UI 只经 `bridge::submit` 派单、回调里更新状态；UI 线程上不做任何 IO（见 [ADR-0008](adr/ADR-0008-layered-store-toasty.md)）
+- **刷新策略**：一次 `load_snapshot` 取回整份视图数据（清单 / 标签 / 计数 / 任务 / 专注统计），并用代数丢弃过期结果，避免慢查询覆盖新数据

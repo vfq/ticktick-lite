@@ -20,10 +20,10 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 
 | ID | 类型 | 标题 | 状态 | 关联代码 |
 |---|---|---|---|---|
-| [REQ-0001](requirements/REQ-0001-tag-system.md) | 需求 | 标签系统（选择 / 管理 / 筛选 / 导出） | implemented | `core/{model,repo,db,export}.rs`、`app/view/{overlays,task_list,settings_window}.rs` |
+| [REQ-0001](requirements/REQ-0001-tag-system.md) | 需求 | 标签系统（选择 / 管理 / 筛选 / 导出） | implemented | `core/{model,export}.rs`、`store/src/repo.rs`、`app/view/{overlays,task_list,settings_window}.rs` |
 | [REQ-0002](requirements/REQ-0002-settings-window.md) | 需求 | 独立设置窗口 | implemented | `app/view/settings_window.rs`、`app/settings_store.rs`、`core/settings.rs` |
 | [REQ-0003](requirements/REQ-0003-pomodoro-floating.md) | 需求 | 番茄钟浮层化 + 时长可配 + 系统通知 | implemented | `plugins/pomodoro/panel.rs`、`app/view/{mod,titlebar}.rs` |
-| [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md) | 需求 | 数据层迁移到 toasty ORM，不手写 SQL | in-progress | `crates/store`、`core/model.rs` |
+| [REQ-0004](requirements/REQ-0004-toasty-orm-migration.md) | 需求 | 数据层迁移到 toasty ORM，不手写 SQL | implemented | `crates/store`、`core/{model,settings,export}.rs` |
 | [REQ-0005](requirements/REQ-0005-ui-component-redesign.md) | 需求 | 用 gpui-kit 组件库重做界面 | in-progress | `crates/app/view` |
 | [REQ-0006](requirements/REQ-0006-rename-toktok-icon.md) | 需求 | 更名为 Toktok + 品牌图标与 exe 资源 | implemented | `crates/app/{build.rs,assets,tray.rs}` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |

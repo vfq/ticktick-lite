@@ -33,10 +33,15 @@ pub const OVERDUE: u32 = 0xDC2626;
 pub const FOCUS: u32 = 0xE5484D;
 
 // 尺寸
-pub const WINDOW_W: f32 = 380.0;
-pub const WINDOW_H: f32 = 620.0;
+//
+// 窗口从 380×620 扩到 420×700、行高 34→40：组件库的 Button / Checkbox / Tag
+// 有各自的最小内边距，按原来的密度排会互相顶。
+pub const WINDOW_W: f32 = 420.0;
+pub const WINDOW_H: f32 = 700.0;
 pub const TITLEBAR_H: f32 = 40.0;
-pub const CHIP_ROW_H: f32 = 36.0;
+pub const CHIP_ROW_H: f32 = 38.0;
+/// 任务行最小高度（含标签行时自动变高）
+pub const ROW_H: f32 = 40.0;
 
 /// 控件圆角 6px
 pub const RADIUS_CONTROL: f32 = 6.0;

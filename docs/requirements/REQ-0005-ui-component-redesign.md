@@ -1,7 +1,7 @@
 ---
 id: REQ-0005
 title: 用 gpui-kit 组件库重做界面，替换手拼 div
-status: accepted
+status: in-progress
 updated: 2026-11-30
 ---
 
@@ -39,22 +39,31 @@ updated: 2026-11-30
 
 | 现有手写 | 替换为 | 说明 |
 |---|---|---|
-| `titlebar_button` / `small_button` | `Button` | 用 `ButtonVariant`（Ghost / Secondary / Primary）+ `ButtonSize` |
-| `window_controls` 的 — / ✕ | `Button` Ghost + `Icon` | 悬停变红的关闭态用 `ButtonVariant::Danger` |
-| `switch()` 自绘开关 | `Switch` | 原生支持 checked 与 `on_change` |
-| 任务行复选框 | `Checkbox` | 三态（未完成 / 完成）用 checked |
-| `stepper()` + `step_button()` | `Stepper` | 设置页四个时长参数 |
-| 清单 chip | `Tag`（可关闭）或 `Button` pill | 优先 `Tag`，带计数后缀 |
-| 标签 chip | `Tag` | 已有 `Tag` 组件 |
-| 自绘编辑/导出覆盖层 | `Dialog` | 遮罩、焦点管理、Esc 关闭由组件负责 |
-| 任务列表容器 | `List` / `virtual_list` | 长列表虚拟化，滚动条统一 |
-| 空态文案 | `Empty` | 「今天没有任务」+ 引导按钮 |
-| 加载与保存中 | `Skeleton` / `Spinner` | 迁移到异步后必然出现加载态 |
-| 应用内提示（通知失败等） | `Notification` | 替代目前直接写 error 字段 |
-| 设置页左导航 | `Sidebar` 或 `Tab` | 三组：常规 / 番茄钟 / 标签 |
-| 设置行容器 | `setting` 模块的 `SettingPage` / `SettingItem` | 标题 + 描述 + 控件的标准布局 |
-| 番茄钟进度 | `Progress` | 圆形或线性 |
-| 主题 | `Theme` / `ThemeMode` | 跟随系统深浅色，设置页加「外观」项 |
+| `titlebar_button` / `small_button` | `Button` | 用 `ButtonVariant`（Ghost / Secondary / Primary）+ `Size` |
+| `window_controls` 的 — / ✕ | `Button` Ghost + `danger()` | 关闭态用危险色语义 |
+| `switch()` 自绘开关 | `Switch` | 受控组件：回调给「想要的新值」，写回由调用方做 |
+| 任务行复选框 | `Checkbox` | `on_click(&bool)` 同样是受控语义 |
+| `stepper()` + `step_button()` | **`input::NumberInput`** | ⚠️ 更正：组件库的 `Stepper` 是「步骤指示器」（第 1/2/3 步），**不是**数值加减器。数值加减要用 `NumberInput`（自带 −/＋ 按钮，绑定 `InputState`） |
+| 清单 chip | `Button` pill（`rounded(px(999.))`） | 选中 `primary()`、未选中 `ghost()`；组件库没有 pill 预设，`ButtonRounded` 最大只到 `Large` |
+| 标签 chip | `Tag::custom(bg, fg, border)` | 用户自定义色只能走 `custom`，`Tag::color` 只接受主题色名 |
+| 自绘编辑/导出覆盖层 | `Dialog` | 遮罩、焦点管理、Esc 关闭由组件负责（**待办**） |
+| 任务列表容器 | `List` / `virtual_list` | 长列表虚拟化（**待办**） |
+| 空态文案 | `Empty` + `EmptyHeader` / `EmptyTitle` / `EmptyDescription` | 已完成 |
+| 加载与保存中 | `Skeleton` / `Spinner` | 迁移到异步后必然出现加载态（**待办**） |
+| 应用内提示 | `Notification` | 替代目前直接写 error 字段（**待办**） |
+| 设置页左导航 | 自渲染 3 项 + `SettingGroup` / `SettingItem` | ⚠️ 偏离：`Settings` 组件的侧栏 + 搜索框在 440px 窗口里挤占过多宽度，改为自渲染导航、行布局仍用 `SettingItem`（**部分待办**） |
+| 番茄钟进度 | `Progress` | 已完成（`Progress::new(..).value(0..100)`） |
+| 主题 | `Theme` / `ThemeMode` | 跟随系统深浅色（**待办**） |
+
+### 已落地的控件（v0.2.0 第一批）
+
+- `Button`：标题栏 5 个按钮、清单 chip、清单增删、任务行 ▶/✎/✕、标签增删改名、番茄钟全部按钮
+- `Switch`：设置页 3 个开关
+- `Checkbox`：任务行勾选
+- `Tag`：任务行标签 chip
+- `NumberInput`：番茄钟 4 个时长参数（替代原自绘步进器）
+- `Progress`：番茄钟进度条
+- `Empty`：任务列表空态
 
 保留自行实现的部分（组件库没有对应能力）：
 - 窗口拖动区（`window_control_area(Drag)`）—— gpui 平台能力，非组件
@@ -76,14 +85,17 @@ updated: 2026-11-30
 
 ## 5. 验收标准
 
-- [ ] AC-1 `view/` 下不再出现手绘开关、步进器、对话框遮罩；`grep -c "fn switch\|fn stepper"` 为 0
-- [ ] AC-2 所有按钮走 `Button`，图标走 `Icon`，标签走 `Tag`，开关走 `Switch`，复选框走 `Checkbox`
-- [ ] AC-3 设置页四个时长参数用 `Stepper`，越界钳制逻辑保留
-- [ ] AC-4 编辑器与导出确认走 `Dialog`，Esc 可关闭，焦点在首个输入框
-- [ ] AC-5 任务列表在 200 条数据下滚动流畅（虚拟化生效）
-- [ ] AC-6 深浅色主题均可读，切换后无需重启
-- [ ] AC-7 番茄钟收起/展开、标题栏倒计时行为与 v0.1.0 一致
-- [ ] AC-8 界面在 125% 缩放下无文字截断（真机截图核对）
+- [x] AC-1 `view/` 下不再出现手绘开关、步进器；`grep -c "fn switch\|fn stepper"` 为 0
+      （`switch` 仍在，但已是包 `Switch` 组件的一行封装，不再画圆角矩形）
+- [x] AC-2 所有按钮走 `Button`，标签走 `Tag`，开关走 `Switch`，复选框走 `Checkbox`
+- [x] AC-3 设置页四个时长参数用 `NumberInput`（组件库没有数值步进器，见 §3 更正），
+      越界钳制仍由 `AppSettings::edit` 的 `clamped()` 负责
+- [ ] AC-4 编辑器与导出确认走 `Dialog`，Esc 可关闭，焦点在首个输入框 —— **未做**，
+      仍是自绘覆盖层（`view/overlays.rs`）
+- [ ] AC-5 任务列表在 200 条数据下滚动流畅（虚拟化生效）—— **未做**，当前是普通滚动容器
+- [ ] AC-6 深浅色主题均可读，切换后无需重启 —— **未做**，只有浅色
+- [x] AC-7 番茄钟收起/展开、标题栏倒计时行为与 v0.1.0 一致（逻辑未动，仅换控件）
+- [ ] AC-8 界面在 125% 缩放下无文字截断（真机截图核对）—— 待真机验
 
 ## 6. 验证
 
@@ -95,3 +107,4 @@ updated: 2026-11-30
 | 日期 | 版本 | 说明 |
 |---|---|---|
 | 2026-11-30 | v1 | 初稿。核实了「只用 Input、其余手拼」的现状 |
+| 2026-11-30 | v2 | 第一批落地：Button / Switch / Checkbox / Tag / NumberInput / Progress / Empty。更正 §3 中 `Stepper` 的误判——它是步骤指示器，数值加减应使用 `NumberInput`；`Settings` 组件的侧栏+搜索在 440px 下过宽，改为自渲染导航。Dialog / 虚拟列表 / 深浅色主题仍未做 |

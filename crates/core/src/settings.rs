@@ -1,15 +1,16 @@
-//! 应用设置的读写：`settings` KV 表 + 类型化 [`AppSettings`]。
+//! 应用设置的解析与序列化：**纯函数，不做 IO**。
 //!
 //! 设计要点见 `docs/adr/ADR-0003-settings-storage.md`：
 //! - 键名用 `域.字段` 分层（`ui.topmost` / `pomodoro.focus_mins`）；
 //! - 旧版下划线键（`pomodoro_focus_mins` 等）**只读兼容**，写回只写新键；
-//! - 越界值在 `load` / `save` 两侧都钳制，不信任任何来源。
+//! - 越界值在两侧都钳制，不信任任何来源。
+//!
+//! 与存储层的边界：store 负责把 `settings` 表读成 `HashMap`、把键值对写回；
+//! 本模块只决定「怎么解析」与「写哪些键」，因此可以脱离数据库单测。
 
-use rusqlite::Connection;
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
-
-use crate::error::Result;
-use crate::repo;
 
 // ---------------------------------------------------------------------------
 // 键名常量
@@ -94,62 +95,56 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
-    /// 从数据库读取；缺失的键回落默认值，非法值回落默认值。
-    pub fn load(conn: &Connection) -> Result<Self> {
+    /// 从键值对解析；缺失的键回落默认值，非法值回落默认值。
+    pub fn from_pairs(pairs: &HashMap<String, String>) -> Self {
         let d = Self::default();
         let pomo = PomodoroConfig {
             focus_mins: read_u32(
-                conn,
+                pairs,
                 &[KEY_POMODORO_FOCUS, LEGACY_FOCUS],
                 d.pomodoro.focus_mins,
-            )?,
+            ),
             short_break_mins: read_u32(
-                conn,
+                pairs,
                 &[KEY_POMODORO_SHORT_BREAK, LEGACY_SHORT_BREAK],
                 d.pomodoro.short_break_mins,
-            )?,
+            ),
             long_break_mins: read_u32(
-                conn,
+                pairs,
                 &[KEY_POMODORO_LONG_BREAK, LEGACY_LONG_BREAK],
                 d.pomodoro.long_break_mins,
-            )?,
+            ),
             rounds_per_long_break: read_u32(
-                conn,
+                pairs,
                 &[KEY_POMODORO_ROUNDS],
                 d.pomodoro.rounds_per_long_break,
-            )?,
-            notify: read_bool(conn, KEY_POMODORO_NOTIFY, d.pomodoro.notify)?,
+            ),
+            notify: read_bool(pairs, KEY_POMODORO_NOTIFY, d.pomodoro.notify),
         };
-        Ok(Self {
-            topmost: read_bool(conn, KEY_UI_TOPMOST, d.topmost)?,
-            show_completed: read_bool(conn, KEY_UI_SHOW_COMPLETED, d.show_completed)?,
+        Self {
+            topmost: read_bool(pairs, KEY_UI_TOPMOST, d.topmost),
+            show_completed: read_bool(pairs, KEY_UI_SHOW_COMPLETED, d.show_completed),
             pomodoro: pomo.clamped(),
-        })
+        }
     }
 
-    /// 全量写回（7 个键）。写前 clamp，保证库里不会留下越界值。
-    pub fn save(&self, conn: &Connection) -> Result<()> {
+    /// 展开为写入用的 7 个键（写前 clamp，保证库里不会留下越界值）。
+    ///
+    /// 只写新键；旧下划线键保持原样，便于回滚到旧版本时仍能读到原值。
+    pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
         let pomo = self.pomodoro.clamped();
-        repo::set_setting(conn, KEY_UI_TOPMOST, bool_str(self.topmost))?;
-        repo::set_setting(conn, KEY_UI_SHOW_COMPLETED, bool_str(self.show_completed))?;
-        repo::set_setting(conn, KEY_POMODORO_FOCUS, &pomo.focus_mins.to_string())?;
-        repo::set_setting(
-            conn,
-            KEY_POMODORO_SHORT_BREAK,
-            &pomo.short_break_mins.to_string(),
-        )?;
-        repo::set_setting(
-            conn,
-            KEY_POMODORO_LONG_BREAK,
-            &pomo.long_break_mins.to_string(),
-        )?;
-        repo::set_setting(
-            conn,
-            KEY_POMODORO_ROUNDS,
-            &pomo.rounds_per_long_break.to_string(),
-        )?;
-        repo::set_setting(conn, KEY_POMODORO_NOTIFY, bool_str(pomo.notify))?;
-        Ok(())
+        vec![
+            (KEY_UI_TOPMOST, bool_str(self.topmost).to_string()),
+            (
+                KEY_UI_SHOW_COMPLETED,
+                bool_str(self.show_completed).to_string(),
+            ),
+            (KEY_POMODORO_FOCUS, pomo.focus_mins.to_string()),
+            (KEY_POMODORO_SHORT_BREAK, pomo.short_break_mins.to_string()),
+            (KEY_POMODORO_LONG_BREAK, pomo.long_break_mins.to_string()),
+            (KEY_POMODORO_ROUNDS, pomo.rounds_per_long_break.to_string()),
+            (KEY_POMODORO_NOTIFY, bool_str(pomo.notify).to_string()),
+        ]
     }
 }
 
@@ -169,52 +164,47 @@ fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
-fn read_bool(conn: &Connection, key: &str, default: bool) -> Result<bool> {
-    match repo::get_setting(conn, key)? {
-        Some(raw) => Ok(parse_bool(&raw).unwrap_or_else(|| {
+fn read_bool(pairs: &HashMap<String, String>, key: &str, default: bool) -> bool {
+    match pairs.get(key) {
+        Some(raw) => parse_bool(raw).unwrap_or_else(|| {
             log::warn!("设置 {key} 的值 {raw:?} 无法解析为布尔，回落默认值 {default}");
             default
-        })),
-        None => Ok(default),
+        }),
+        None => default,
     }
 }
 
 /// 依次尝试多个键（新键在前、旧键在后），第一个能解析成功的生效。
-fn read_u32(conn: &Connection, keys: &[&str], default: u32) -> Result<u32> {
+fn read_u32(pairs: &HashMap<String, String>, keys: &[&str], default: u32) -> u32 {
     for key in keys {
-        if let Some(raw) = repo::get_setting(conn, key)? {
+        if let Some(raw) = pairs.get(*key) {
             match raw.trim().parse::<u32>() {
-                Ok(v) => return Ok(v),
+                Ok(v) => return v,
                 Err(_) => log::warn!("设置 {key} 的值 {raw:?} 无法解析为整数，继续尝试下一个键"),
             }
         }
     }
-    Ok(default)
+    default
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Database;
 
-    fn db() -> (tempfile::TempDir, Database) {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::new(dir.path().join("t.db")).unwrap();
-        (dir, db)
+    fn map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     #[test]
     fn defaults_when_empty() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
-        let s = AppSettings::load(&conn).unwrap();
-        assert_eq!(s, AppSettings::default());
+        assert_eq!(AppSettings::from_pairs(&map(&[])), AppSettings::default());
     }
 
     #[test]
-    fn save_then_load_roundtrip() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
+    fn roundtrip_through_pairs() {
         let s = AppSettings {
             topmost: true,
             show_completed: true,
@@ -226,19 +216,22 @@ mod tests {
                 notify: false,
             },
         };
-        s.save(&conn).unwrap();
-        assert_eq!(AppSettings::load(&conn).unwrap(), s);
+        let back: HashMap<String, String> = s
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(AppSettings::from_pairs(&back), s);
     }
 
     #[test]
     fn clamps_out_of_range_values() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
-        repo::set_setting(&conn, KEY_POMODORO_FOCUS, "9999").unwrap();
-        repo::set_setting(&conn, KEY_POMODORO_SHORT_BREAK, "0").unwrap();
-        repo::set_setting(&conn, KEY_POMODORO_LONG_BREAK, "999").unwrap();
-        repo::set_setting(&conn, KEY_POMODORO_ROUNDS, "99").unwrap();
-        let s = AppSettings::load(&conn).unwrap();
+        let s = AppSettings::from_pairs(&map(&[
+            (KEY_POMODORO_FOCUS, "9999"),
+            (KEY_POMODORO_SHORT_BREAK, "0"),
+            (KEY_POMODORO_LONG_BREAK, "999"),
+            (KEY_POMODORO_ROUNDS, "99"),
+        ]));
         assert_eq!(s.pomodoro.focus_mins, 180);
         assert_eq!(s.pomodoro.short_break_mins, 1);
         assert_eq!(s.pomodoro.long_break_mins, 120);
@@ -247,43 +240,35 @@ mod tests {
 
     #[test]
     fn legacy_keys_are_read() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
-        repo::set_setting(&conn, LEGACY_FOCUS, "40").unwrap();
-        repo::set_setting(&conn, LEGACY_SHORT_BREAK, "8").unwrap();
-        let s = AppSettings::load(&conn).unwrap();
+        let s = AppSettings::from_pairs(&map(&[(LEGACY_FOCUS, "40"), (LEGACY_SHORT_BREAK, "8")]));
         assert_eq!(s.pomodoro.focus_mins, 40);
         assert_eq!(s.pomodoro.short_break_mins, 8);
     }
 
     #[test]
     fn new_key_wins_over_legacy() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
-        repo::set_setting(&conn, LEGACY_FOCUS, "40").unwrap();
-        repo::set_setting(&conn, KEY_POMODORO_FOCUS, "30").unwrap();
-        assert_eq!(AppSettings::load(&conn).unwrap().pomodoro.focus_mins, 30);
+        let s = AppSettings::from_pairs(&map(&[(LEGACY_FOCUS, "40"), (KEY_POMODORO_FOCUS, "30")]));
+        assert_eq!(s.pomodoro.focus_mins, 30);
     }
 
     #[test]
-    fn save_does_not_touch_legacy_keys() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
-        repo::set_setting(&conn, LEGACY_FOCUS, "40").unwrap();
-        AppSettings::default().save(&conn).unwrap();
-        assert_eq!(
-            repo::get_setting(&conn, LEGACY_FOCUS).unwrap().as_deref(),
-            Some("40")
-        );
+    fn save_does_not_emit_legacy_keys() {
+        let keys: Vec<&str> = AppSettings::default()
+            .to_pairs()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert!(!keys.contains(&LEGACY_FOCUS));
+        assert!(!keys.contains(&LEGACY_SHORT_BREAK));
+        assert!(!keys.contains(&LEGACY_LONG_BREAK));
     }
 
     #[test]
     fn garbage_value_falls_back_to_default() {
-        let (_d, db) = db();
-        let conn = db.connect().unwrap();
-        repo::set_setting(&conn, KEY_UI_TOPMOST, "maybe").unwrap();
-        repo::set_setting(&conn, KEY_POMODORO_FOCUS, "abc").unwrap();
-        let s = AppSettings::load(&conn).unwrap();
+        let s = AppSettings::from_pairs(&map(&[
+            (KEY_UI_TOPMOST, "maybe"),
+            (KEY_POMODORO_FOCUS, "abc"),
+        ]));
         assert!(!s.topmost);
         assert_eq!(s.pomodoro.focus_mins, 25);
     }
