@@ -14,17 +14,27 @@
     --danger: #DC2626; --success: #30A46C; --focus: #E5484D;
     --r-sm: 6px; --r-md: 8px; --r-lg: 12px;
     --t: 150ms ease-out;
+    --page: #F4F5F7;
+  }
+  /* 深色令牌：与 crates/app/src/theme_ext.rs 的 dark_equivalent 一一对应 */
+  [data-theme="dark"] {
+    --bg: #1B1D22; --bg-sub: #22252B; --bg-hover: #2F343C; --bg-active: #2B3A55;
+    --border: #2F343C; --border-strong: #3A4048;
+    --text: #E6E8EB; --text-2: #9BA3AE; --text-3: #6F7680;
+    --primary: #5B9BFF; --primary-hover: #7FB0FF;
+    --danger: #F05252; --success: #3DD68C; --focus: #FF6B6F;
+    --page: #15171B;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #F4F5F7; color: var(--text);
+  body { margin: 0; background: var(--page); color: var(--text);
     font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
     font-size: 13px; line-height: 1.6; }
   .wrap { max-width: 1100px; margin: 0 auto; padding: 32px 24px 64px; }
   h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; }
   h2 { font-size: 16px; font-weight: 600; margin: 36px 0 12px; padding-top: 20px; border-top: 1px solid var(--border); }
   h3 { font-size: 14px; font-weight: 600; margin: 20px 0 8px; }
-  p { margin: 0 0 10px; color: #374151; }
-  ul { margin: 0 0 10px; padding-left: 20px; color: #374151; }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  ul { margin: 0 0 10px; padding-left: 20px; color: var(--text-2); }
   li { margin-bottom: 4px; }
   .lede { color: var(--text-2); font-size: 14px; margin-bottom: 20px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
@@ -38,7 +48,7 @@
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   th { color: var(--text-2); font-weight: 500; }
   .stage { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-start; }
-  .win { position: relative; width: 380px; height: 620px; background: var(--bg); border: 1px solid var(--border-strong);
+  .win { position: relative; width: 420px; height: 700px; background: var(--bg); border: 1px solid var(--border-strong);
     border-radius: 14px; overflow: hidden; display: flex; flex-direction: column;
     box-shadow: 0 12px 32px rgba(15,23,42,.12); flex: none; }
   .tb { height: 40px; background: var(--bg-sub); border-bottom: 1px solid var(--border);
@@ -52,12 +62,12 @@
   .wbtn.on { background: var(--bg-active); color: var(--primary); }
   .qa { padding: 12px; border-bottom: 1px solid var(--border); flex: none; }
   .qa .in { height: 32px; border: 1px solid var(--border-strong); border-radius: var(--r-sm);
-    background: #FBFBFC; display: flex; align-items: center; padding: 0 10px; color: var(--text-3); font-size: 12px; }
+    background: var(--bg-sub); display: flex; align-items: center; padding: 0 10px; color: var(--text-3); font-size: 12px; }
   .chips { display: flex; gap: 6px; padding: 10px 12px 6px; overflow-x: auto; flex: none; }
   .chip { padding: 4px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
     background: var(--bg-sub); border: 1px solid var(--border); color: var(--text-2); white-space: nowrap; }
   .chip:hover { background: var(--bg-hover); }
-  .chip.on { background: var(--bg-active); border-color: #B5D4F4; color: var(--primary-hover); font-weight: 500; }
+  .chip.on { background: var(--bg-active); border-color: var(--primary); color: var(--primary-hover); font-weight: 500; }
   .chip .n { color: var(--text-3); margin-left: 4px; }
   .chip.on .n { color: var(--primary); }
   .tools { display: flex; align-items: center; gap: 10px; padding: 4px 12px 8px; font-size: 11px; color: var(--text-2); flex: none; }
@@ -149,7 +159,7 @@
 <body>
 <div class="wrap">
   <h1>Toktok · 界面设计方案</h1>
-  <p class="lede">380×620 桌面悬浮小窗的效率工具界面。设计目标：一屏之内完成「看 — 加 — 做 — 收」闭环，把最高频操作放在最短路径上，用颜色与分组双编码传达优先级。</p>
+  <p class="lede">420×700 桌面悬浮小窗的效率工具界面，浅色 / 深色双主题。设计目标：一屏之内完成「看 — 加 — 做 — 收」闭环，把最高频操作放在最短路径上，用颜色与分组双编码传达优先级。</p>
 
   <div class="grid">
     <div class="card">
@@ -188,7 +198,7 @@
   </div>
 
   <h2>可交互原型</h2>
-  <p>右侧开关用于预览关键状态。原型为真实比例（380×620），可直接对照实现。</p>
+  <p>右侧开关用于预览关键状态。原型为真实比例（420×700），可直接对照实现。<button class="chip" id="themeToggle" style="margin-left:8px;cursor:pointer">切换深色预览</button></p>
   <div class="stage">
     <div class="win" id="win">
       <div class="tb">
@@ -350,17 +360,48 @@
     </div>
   </div>
 
+  <div class="card" style="margin-top:16px">
+    <h4>深色对应值（<code>theme_ext::dark_equivalent</code>）</h4>
+    <table>
+      <tr><th>令牌</th><th>浅色</th><th>深色</th></tr>
+      <tr><td>背景</td><td>#FFFFFF</td><td>#1B1D22</td></tr>
+      <tr><td>次级背景</td><td>#F7F8FA</td><td>#22252B</td></tr>
+      <tr><td>悬停底 / 边框</td><td>#ECEEF1</td><td>#2F343C</td></tr>
+      <tr><td>选中底</td><td>#E8EEFB</td><td>#2B3A55</td></tr>
+      <tr><td>主文字</td><td>#1F2328</td><td>#E6E8EB</td></tr>
+      <tr><td>次文字</td><td>#6B7280</td><td>#9BA3AE</td></tr>
+      <tr><td>主色</td><td>#2563EB</td><td>#5B9BFF</td></tr>
+      <tr><td>危险</td><td>#DC2626</td><td>#F05252</td></tr>
+      <tr><td>成功</td><td>#30A46C</td><td>#3DD68C</td></tr>
+    </table>
+    <div class="note">深色下标签 chip 的透明度由 14% / 35% 提到 22% / 45%，否则彩色落在深灰底上几乎看不见。
+      优先级与标签色本身不参与映射——它们是身份色，不随主题变。</div>
+  </div>
+
+  <h2>v0.2 变更（组件化）</h2>
+  <ul>
+    <li><b>尺寸</b>：窗口 380×620 → 420×700，任务行 34 → 40（带元信息 58），设置窗 440×560 → 460×600。
+      组件库的 Button / Checkbox / Tag 各有最小内边距，按原密度排会互相顶。</li>
+    <li><b>控件</b>：全部换成 <code>gpui-kit</code> 组件——Button / Switch / Checkbox / Tag / NumberInput / Progress / Empty。
+      数值加减用 <code>NumberInput</code>（组件库的 <code>Stepper</code> 是步骤指示器，不是加减器）。</li>
+    <li><b>弹层</b>：自绘遮罩换成 <code>Dialog</code> / <code>AlertDialog</code>，遮罩、居中、Esc、焦点陷阱归组件；
+      表单内容拆成独立实体，因为 Dialog 的 builder 是会被重复调用的渲染闭包。</li>
+    <li><b>列表</b>：虚拟滚动，只渲染可视区内的行；行高必须精确，所以按「有无元信息」两档定高，
+      元信息行恒为单行（标签最多 3 个 + <code>+N</code>）。</li>
+    <li><b>主题</b>：浅 / 深 / 跟随系统三选一，切换即时生效。</li>
+  </ul>
+
   <h2>组件与状态清单</h2>
   <table>
     <tr><th>组件</th><th>默认</th><th>悬停</th><th>选中 / 激活</th><th>禁用 / 空态</th></tr>
     <tr><td>清单 chip</td><td>#F7F8FA 底</td><td>#ECEEF1 底</td><td>#E8EEFB 底 + 蓝字</td><td>—</td></tr>
-    <tr><td>任务行</td><td>白底 + 优先级色条</td><td>#ECEEF1 底，显示行内操作</td><td>编辑态进入覆盖层</td><td>空态提示文案居中</td></tr>
+    <tr><td>任务行</td><td>40px 定高（带元信息 58px）+ 优先级色条</td><td>悬停底色，行内操作常显</td><td>编辑态打开对话框</td><td>空态用 Empty 组件居中</td></tr>
     <tr><td>勾选框</td><td>18px 描边方块</td><td>描边加深</td><td>主色填充 + 白色对勾</td><td>—</td></tr>
     <tr><td>按钮</td><td>次级灰底 / 主色填充</td><td>底色加深</td><td>按下位移 1px</td><td>标题为空时禁用保存</td></tr>
     <tr><td>标签 chip</td><td>标签色 14% 底 + 本色字</td><td>底色不变（点击即筛选）</td><td>出现在筛选条 = 已启用</td><td>无标签则整行不渲染</td></tr>
     <tr><td>番茄钟浮层</td><td>收起（标题栏 🍅）</td><td>—</td><td>展开为右下角 320px 卡片</td><td>未关联任务时提示</td></tr>
-    <tr><td>设置窗口</td><td>独立 440×560 窗</td><td>导航项悬停加深</td><td>当前分区蓝底蓝字</td><td>页脚红字显示冲突原因</td></tr>
-    <tr><td>覆盖层</td><td>30% 遮罩 + 12px 圆角卡片</td><td>—</td><td>主输入自动聚焦</td><td>Esc 关闭</td></tr>
+    <tr><td>设置窗口</td><td>独立 460×600 窗</td><td>导航项悬停加深</td><td>当前分区蓝底蓝字</td><td>页脚红字显示冲突原因</td></tr>
+    <tr><td>对话框</td><td>组件库 Dialog：遮罩 + 居中卡片</td><td>—</td><td>首帧焦点在标题输入框</td><td>Esc / 遮罩关闭；删除用 AlertDialog</td></tr>
   </table>
 
   <h2>可访问性</h2>
@@ -379,8 +420,8 @@
     <tr><td>标题栏与窗口控制</td><td><code>crates/app/src/view/titlebar.rs</code></td></tr>
     <tr><td>清单切换 chip 行</td><td><code>crates/app/src/view/sidebar.rs</code></td></tr>
     <tr><td>任务列表与行内操作</td><td><code>crates/app/src/view/task_list.rs</code></td></tr>
-    <tr><td>覆盖层（编辑 / 导出 / 确认）</td><td><code>crates/app/src/view/overlays.rs</code></td></tr>
-    <tr><td>标签选择 / 筛选条</td><td><code>crates/app/src/view/{overlays,task_list}.rs</code>（<code>tag_picker</code> / <code>render_filter_bar</code>）</td></tr>
+    <tr><td>对话框（编辑 / 导出 / 确认）</td><td><code>crates/app/src/view/dialogs.rs</code></td></tr>
+    <tr><td>标签选择 / 筛选条</td><td><code>crates/app/src/view/{dialogs,mod}.rs</code>（<code>tag_picker</code> / <code>render_filter_bar</code>）</td></tr>
     <tr><td>标签色派生与 chip 配色</td><td><code>crates/core/src/model.rs</code>（<code>TAG_PALETTE</code>）、<code>crates/app/src/theme_ext.rs</code>（<code>tag_chip_colors</code>）</td></tr>
     <tr><td>番茄钟浮层</td><td><code>plugins/pomodoro/src/panel.rs</code>（卡片），定位在 <code>crates/app/src/view/mod.rs</code></td></tr>
     <tr><td>设置窗口</td><td><code>crates/app/src/view/settings_window.rs</code> + <code>crates/app/src/settings_store.rs</code></td></tr>
@@ -389,6 +430,10 @@
 </div>
 
 <script>
+document.getElementById('themeToggle').addEventListener('click', () => {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+});
 const TASKS = [
   {p:'#E5484D', t:'写季度汇报', tags:['汇报'], due:'今天', od:true, focus:'专注 25m', done:false, g:'高优先级'},
   {p:'#E5484D', t:'整理客户反馈', tags:['客户'], due:'今天', od:true, focus:'', done:false, g:'高优先级'},
