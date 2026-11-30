@@ -23,6 +23,9 @@ use toktok_store::Store;
 fn main() {
     env_logger::init();
 
+    // 必须早于任何窗口创建：失败后系统会拒绝再改（BUG-0005）
+    platform::enable_per_monitor_dpi();
+
     // 通知要显示成「Toktok」而不是 PowerShell，必须先把 AUMID 写进注册表
     platform::register_aumid();
 

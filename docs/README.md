@@ -30,6 +30,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |
 | [BUG-0003](bugs/BUG-0003-main-window-not-shown.md) | 缺陷 | release 启动后主窗口不显示 | fixed | `app/src/main.rs` |
 | [BUG-0004](bugs/BUG-0004-vault-chip-stacked-vertically.md) | 缺陷 | 清单 chip 标签与计数竖排成圆形 | fixed | `app/view/sidebar.rs` |
+| [BUG-0005](bugs/BUG-0005-manifest-conflicts-with-rustc.md) | 缺陷 | build.rs 的 DPI 清单与 rustc 内建清单冲突（CVT1100） | fixed | `app/build.rs`、`app/src/platform.rs` |
 | [ADR-0001](adr/ADR-0001-rust-2024.md) | 决策 | 迁移到 Rust 2024 edition | accepted | `Cargo.toml`、`rust-toolchain.toml` |
 | [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md) | 决策 | CI 使用自建 runner `qc`，本机只做格式校验 | accepted | `.github/workflows/`、`AGENTS.md` |
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |

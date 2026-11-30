@@ -39,6 +39,8 @@ windows = { version = "0.58", features = [
     # 通知 AUMID 注册：RegCreateKeyExW 声明在 Win32_Security feature 下
     "Win32_System_Registry",
     "Win32_Security",
+    # 进程 DPI 感知：SetProcessDpiAwarenessContext（BUG-0005）
+    "Win32_UI_HiDpi",
 ] }
 
 # ── 插件 ────────────────────────────────────────────────────

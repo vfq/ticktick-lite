@@ -7,11 +7,28 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
     RegCreateKeyExW, RegSetValueExW,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_NOTOPMOST, HWND_TOPMOST, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::core::PCWSTR;
+
+/// 声明进程级 PerMonitorV2 DPI 感知。
+///
+/// 原本靠 exe 里的 manifest，但那份 manifest 的 id 与 rustc 自带的那份撞车
+/// （链接期 `CVT1100 duplicate resource: MANIFEST`），改为运行时声明——效果等价。
+/// **必须在任何窗口创建之前调用**，否则返回 ERROR_ACCESS_DENIED（BUG-0005）。
+pub fn enable_per_monitor_dpi() {
+    unsafe {
+        if let Err(e) = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) {
+            // 已被兼容性设置或父进程设过时会失败，不是致命错误
+            log::warn!("设置 DPI 感知失败（可能已被预设）: {e}");
+        }
+    }
+}
 
 /// 应用的 AppUserModelID。非 MSIX 打包的应用必须注册它，否则系统通知要么
 /// 显示成「Windows PowerShell」（未设 app_id），要么直接发送失败（app_id 未注册）。

@@ -16,7 +16,8 @@
 
 - **品牌图标**：蓝色圆角方块 + 白色对勾 + 计时圆点；16/24 px 使用简化版；7 个尺寸打包进 ICO
 - **exe 资源**：任务栏与资源管理器显示应用图标；属性页有 `FileDescription` 与 `FileVersion`
-- **PerMonitorV2 DPI 感知**：高缩放下界面不再发虚
+- **PerMonitorV2 DPI 感知**：高缩放下界面不再发虚。实现方式为运行时
+  `SetProcessDpiAwarenessContext`，不走 exe 清单（清单与 rustc 内建的那份冲突，见 [BUG-0005](bugs/BUG-0005-manifest-conflicts-with-rustc.md)）
 
 ### 变更
 
