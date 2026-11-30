@@ -342,8 +342,11 @@ fn render_task_row(
         tx::priority_color(prio)
     };
 
-    // 点行进编辑（设计稿的交互承诺）。行内按钮与标签 chip 有自己的
-    // on_click，命中最内层元素，不会连带触发这里。
+    // 点行进编辑（设计稿的交互承诺）。**不能把 on_click 挂在整个行上**：
+    // gpui 的点击会向祖先冒泡，而 `cx.stop_propagation()` 挡不住祖先的
+    // on_click（实测：取消删除确认后编辑框还在下面，见 BUG-0008），
+    // 于是勾选框、▶ ✎ ✕、标签 chip 全被行级监听连累。
+    // 改成只让「优先级圆点 + 标题」这一段可点，控件根本不在热区内。
     let row_click_id = task.id.clone();
 
     // 高度写死：虚拟列表按同一套数值算偏移，`min_h` 会让实际高度与估算脱节
@@ -359,9 +362,6 @@ fn render_task_row(
         .border_l_2()
         .border_color(border_color)
         .hover(|s| s.bg(tx::rgba(tx::BG_HOVER)))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_task_editor(window, cx, Some(row_click_id.clone()));
-        }))
         .child(
             div()
                 .flex()
@@ -369,8 +369,22 @@ fn render_task_row(
                 .items_center()
                 .gap_2()
                 .child(checkbox)
-                .child(prio_dot)
-                .child(title_el)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("task-hit-{}", task.id)))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_task_editor(window, cx, Some(row_click_id.clone()));
+                        }))
+                        .child(prio_dot)
+                        .child(title_el),
+                )
                 .child(actions),
         );
     if has {
