@@ -36,6 +36,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [BUG-0006](bugs/BUG-0006-button-hover-panic.md) | 缺陷 | 在 `Button` 上叠 `.hover()` 导致 panic（hover style already set） | fixed | `app/view/*.rs` |
 | [BUG-0007](bugs/BUG-0007-theme-pills-clipped.md) | 缺陷 | 设置页「主题」三选一被面板裁掉 | fixed | `app/view/settings_window.rs` |
 | [BUG-0008](bugs/BUG-0008-row-click-opens-editor.md) | 缺陷 | 点勾选框连带弹出编辑框 | fixed | `app/view/task_list.rs` |
+| [BUG-0009](bugs/BUG-0009-console-window-in-release.md) | 缺陷 | release 版启动先弹控制台黑框 | fixed | `app/src/main.rs` |
 | [ADR-0001](adr/ADR-0001-rust-2024.md) | 决策 | 迁移到 Rust 2024 edition | accepted | `Cargo.toml`、`rust-toolchain.toml` |
 | [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md) | 决策 | CI 使用自建 runner `qc`，本机只做格式校验 | accepted | `.github/workflows/`、`AGENTS.md` |
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |

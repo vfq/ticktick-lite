@@ -2,6 +2,14 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v0.2.1 — 2026-12-03
+
+### 修复
+
+- **发布版不再带控制台窗口**：此前 release 产物是 `CONSOLE` 子系统（PE `Subsystem = 3`），
+  双击先弹一个黑框、关掉它应用也跟着退。改为非 debug 构建使用 `WINDOWS_GUI` 子系统
+  （[BUG-0009](bugs/BUG-0009-console-window-in-release.md)）。debug 仍保留控制台以便看日志
+
 ## v0.2.0 — 2026-11-30
 
 产品更名为 **Toktok**，数据层迁移到 toasty ORM，界面改用 gpui-kit 组件库重建。

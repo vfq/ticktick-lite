@@ -13,6 +13,7 @@ updated: 2026-11-30
 - [ ] CI `CI` workflow 全绿（`fmt` / `clippy (core)` / `test (core)` / `docs`）
 - [ ] 本机 `cargo check --workspace --all-targets` 与 `cargo check -p toktok-app --no-default-features` 均 0 error 0 warning（CI 覆盖不到 app/plugin，见 ADR-0002）
 - [ ] 本机 `cargo build --release -p toktok-app` 产出 `target/release/toktok.exe`，且能正常启动（gpui 的 Windows 后端在 CI 的 Linux runner 上编不了，**发布包只能本地构建**，见 ADR-0002）
+- [ ] 产物 PE `Subsystem == 2`（GUI 子系统，双击不弹控制台黑框；读法见 [BUG-0009](../bugs/BUG-0009-console-window-in-release.md)）
 - [ ] 记录 exe 大小与构建耗时（写进 release notes，便于对比相邻版本有没有异常膨胀）
 - [ ] 无 `TODO` / `dbg!` / `println!` 残留（`rg -n 'dbg!|println!' crates plugins`）
 - [ ] `Cargo.lock` 已提交且与 `Cargo.toml` 一致

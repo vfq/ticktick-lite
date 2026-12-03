@@ -7717,7 +7717,7 @@ dependencies = [
 
 [[package]]
 name = "toktok-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "directories",
@@ -7740,7 +7740,7 @@ dependencies = [
 
 [[package]]
 name = "toktok-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "log",
  "serde",
@@ -7752,7 +7752,7 @@ dependencies = [
 
 [[package]]
 name = "toktok-plugin-pomodoro"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gpui-kit",
  "log",
@@ -7763,7 +7763,7 @@ dependencies = [
 
 [[package]]
 name = "toktok-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "log",

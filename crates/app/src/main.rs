@@ -7,6 +7,12 @@
 //! 分层：`toktok-core`（模型与纯规则，无 IO）、`toktok-store`（toasty + tokio，
 //! 异步读写）、本 crate（gpui 同步 UI）。见 `docs/adr/ADR-0008`。
 
+// 发布版不挂控制台：msvc 默认把 bin 编成 CONSOLE 子系统（PE OptionalHeader
+// Subsystem = 3），双击 exe 会先弹一个黑框，随后窗口才出来——看着像命令行程序崩了。
+// 改成 GUI 子系统（= 2）后由系统直接进 WinMain，不分配控制台。
+// debug 刻意保留控制台：日志走 stderr，本机调试要看得见（BUG-0009）。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod bridge;
 mod platform;
 mod settings_store;
