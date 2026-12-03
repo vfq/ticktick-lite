@@ -104,15 +104,17 @@ pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<R
             })),
     )
     .child(
-        // 关闭按钮 = 最小化到托盘（退出走托盘菜单）
+        // ✕ = 真退出。以前它和「—」都只是隐藏到托盘，用户点完 ✕ 发现进程还在、
+        // 托盘图标还在，再双击 exe 又多一个进程（BUG-0010）——那正是没有单实例
+        // 保护时的放大效应。现在两键语义分开：— 留在后台，✕ 结束进程。
         Button::new("btn-close")
             .label("✕")
             .ghost()
             .xsmall()
             .danger()
-            .tooltip("隐藏到托盘")
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.hide_to_tray(window, cx);
+            .tooltip("退出 Toktok")
+            .on_click(cx.listener(|_this, _, _window, cx| {
+                cx.quit();
             })),
     )
 }

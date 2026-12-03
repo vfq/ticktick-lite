@@ -28,6 +28,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [REQ-0006](requirements/REQ-0006-rename-toktok-icon.md) | 需求 | 更名为 Toktok + 品牌图标与 exe 资源 | implemented | `crates/app/{build.rs,assets,tray.rs}` |
 | [REQ-0007](requirements/REQ-0007-row-priority-dot-removal.md) | 需求 | 任务行去掉冗余的优先级圆点 | done | `app/view/task_list.rs` |
 | [REQ-0008](requirements/REQ-0008-quick-add-picker.md) | 需求 | 快速添加时可选清单与标签（常驻选择行） | done | `app/view/mod.rs` |
+| [REQ-0009](requirements/REQ-0009-close-quits-app.md) | 需求 | 关闭按钮即退出 + 单实例 | done | `app/src/{main,single_instance}.rs`、`app/view/titlebar.rs` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |
 | [BUG-0003](bugs/BUG-0003-main-window-not-shown.md) | 缺陷 | release 启动后主窗口不显示 | fixed | `app/src/main.rs` |
@@ -37,6 +38,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [BUG-0007](bugs/BUG-0007-theme-pills-clipped.md) | 缺陷 | 设置页「主题」三选一被面板裁掉 | fixed | `app/view/settings_window.rs` |
 | [BUG-0008](bugs/BUG-0008-row-click-opens-editor.md) | 缺陷 | 点勾选框连带弹出编辑框 | fixed | `app/view/task_list.rs` |
 | [BUG-0009](bugs/BUG-0009-console-window-in-release.md) | 缺陷 | release 版启动先弹控制台黑框 | fixed | `app/src/main.rs` |
+| [BUG-0010](bugs/BUG-0010-multiple-instances-tray-icons.md) | 缺陷 | 重复启动产生多进程多托盘图标，观感「关不掉」 | fixed | `app/src/main.rs`、`app/view/titlebar.rs` |
 | [ADR-0001](adr/ADR-0001-rust-2024.md) | 决策 | 迁移到 Rust 2024 edition | accepted | `Cargo.toml`、`rust-toolchain.toml` |
 | [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md) | 决策 | CI 使用自建 runner `qc`，本机只做格式校验 | accepted | `.github/workflows/`、`AGENTS.md` |
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |

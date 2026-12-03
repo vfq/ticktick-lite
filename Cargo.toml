@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/store", "crates/app", "plugins/pomodoro"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -42,6 +42,8 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     # 进程 DPI 感知：SetProcessDpiAwarenessContext（BUG-0005）
     "Win32_UI_HiDpi",
+    # 单实例互斥体：CreateMutexW（BUG-0010）
+    "Win32_System_Threading",
 ] }
 
 # ── 插件 ────────────────────────────────────────────────────

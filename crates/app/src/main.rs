@@ -16,6 +16,7 @@
 mod bridge;
 mod platform;
 mod settings_store;
+mod single_instance;
 mod state;
 mod theme_ext;
 mod tray;
@@ -28,6 +29,13 @@ use toktok_store::Store;
 
 fn main() {
     env_logger::init();
+
+    // 单实例：第二个进程只负责把已有窗口叫到前台，然后立刻退出。
+    // 否则关闭（隐藏到托盘）后再双击 exe 会起新进程 + 新托盘图标（BUG-0010）。
+    if single_instance::already_running() {
+        single_instance::activate_existing();
+        return;
+    }
 
     // 必须早于任何窗口创建：失败后系统会拒绝再改（BUG-0005）
     platform::enable_per_monitor_dpi();
