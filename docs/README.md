@@ -50,6 +50,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [BUG-0014](bugs/BUG-0014-file-dialog-refcell-reentrancy.md) | 缺陷 | 点击导入/导出 JSON 后日志被 RefCell already borrowed 刷屏 | fixed | `app/src/platform.rs`、`app/view/{mod,dialogs}.rs` |
 | [BUG-0015](bugs/BUG-0015-quick-tag-selected-state-indistinguishable.md) | 缺陷 | 首页标签选中态与灰色标签/未选中同色，看似选不中 | fixed | `app/view/mod.rs` |
 | [BUG-0016](bugs/BUG-0016-task-row-width-collapses.md) | 缺陷 | 虚拟列表任务行收缩成内容宽、灰色外框不占满视口 | fixed | `app/view/task_list.rs` |
+| [BUG-0017](bugs/BUG-0017-tray-icon-residue-after-exit.md) | 缺陷 | 点击退出后系统托盘残留图标，鼠标划过才消失 | fixed | `app/src/{tray,main}.rs`、`app/view/titlebar.rs` |
 | [ADR-0001](adr/ADR-0001-rust-2024.md) | 决策 | 迁移到 Rust 2024 edition | accepted | `Cargo.toml`、`rust-toolchain.toml` |
 | [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md) | 决策 | CI 使用自建 runner `qc`，本机只做格式校验 | accepted | `.github/workflows/`、`AGENTS.md` |
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |

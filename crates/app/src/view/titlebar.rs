@@ -114,6 +114,8 @@ pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<R
             .danger()
             .tooltip("退出 Toktok")
             .on_click(cx.listener(|_this, _, _window, cx| {
+                // BUG-0017：点 ✕ 的当下就同步移除托盘图标，不能等 detach 轮询任务析构
+                crate::tray::remove_tray_icon();
                 cx.quit();
             })),
     )

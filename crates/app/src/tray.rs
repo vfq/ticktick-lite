@@ -3,6 +3,7 @@
 //! gpui 无内置托盘，这里使用 `tray-icon` crate + 轮询桥：
 //! 托盘事件经 crossbeam channel 取出，在 gpui 前台 executor 中处理。
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -13,6 +14,27 @@ use crate::platform;
 
 const MENU_ID_SHOW: &str = "tray-show";
 const MENU_ID_QUIT: &str = "tray-quit";
+
+thread_local! {
+    /// `TrayIcon` 由主线程显式持有，**不能**放进 detach 轮询任务的局部变量里：
+    /// 轮询 `loop` 永不自然结束，`cx.quit()` 时 gpui 只 PostQuitMessage 并 shutdown 窗口，
+    /// 不会同步 drop 该循环任务里的局部 `_tray`——`TrayIcon::drop` 里的
+    /// `Shell_NotifyIconW(NIM_DELETE)` 就不会执行，进程退出后 Explorer 留下幽灵图标，
+    /// 直到鼠标划过才惰性清理（BUG-0017）。
+    static TRAY: RefCell<Option<tray_icon::TrayIcon>> = const { RefCell::new(None) };
+}
+
+/// 在主线程立即从系统通知栏移除托盘图标（幂等，可重复调用）。
+///
+/// `TrayIcon::drop` 会同步调 `Shell_NotifyIconW(NIM_DELETE)` 并销毁其隐藏窗口，
+/// 不依赖后续消息泵或任务析构顺序。调用方必须在主线程调用（本 crate 所有调用点均在主线程）。
+pub fn remove_tray_icon() {
+    let taken = TRAY.with(|t| t.borrow_mut().take());
+    if taken.is_some() {
+        drop(taken);
+        log::info!("托盘图标已主动移除");
+    }
+}
 
 /// 载入应用图标（32×32 PNG，构建期内嵌，不依赖运行时文件）。
 ///
@@ -50,10 +72,18 @@ pub fn spawn_tray(cx: &mut App, handle: AnyWindowHandle) {
         log::warn!("托盘创建失败: {:?}", tray.err());
         return;
     };
+    TRAY.with(|t| *t.borrow_mut() = Some(tray));
+
+    // 兜底 1：App::shutdown 收集 quit_observers 时会同步调用 on_app_quit 闭包本体
+    // （`let future = on_quit(cx)`），因此闭包内非 async 部分的 remove_tray_icon()
+    // 会在所有退出路径（cx.quit()、系统结束会话等）上同步执行，先于退出后的 block_on。
+    cx.on_app_quit(|_cx| {
+        remove_tray_icon();
+        async {}
+    })
+    .detach();
 
     cx.spawn(async move |cx| {
-        // 托盘对象必须保活
-        let _tray = tray;
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(80))
@@ -88,6 +118,8 @@ pub fn spawn_tray(cx: &mut App, handle: AnyWindowHandle) {
                 });
             }
             if quit {
+                // 兜底 2：先同步删掉托盘图标再请求退出（当前就在主线程前台任务里）
+                remove_tray_icon();
                 let _ = cx.update(|cx| {
                     cx.quit();
                 });

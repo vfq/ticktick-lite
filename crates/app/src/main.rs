@@ -111,6 +111,9 @@ fn main() {
 
         tray::spawn_tray(cx, window_handle);
     });
+    // 兜底 3：事件循环结束后、`main` 返回进 CRT 退出前，最后再确保托盘图标已移除
+    //（幂等；覆盖不经 on_app_quit 的循环退出路径，见 BUG-0017）
+    tray::remove_tray_icon();
 }
 
 /// 主窗启动边界：有保存的位置且窗口至少有 80×40 落在某块显示器的可见区域内
