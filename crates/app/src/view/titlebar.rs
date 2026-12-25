@@ -75,7 +75,7 @@ pub fn render_titlebar(view: &RootView, _window: &mut Window, cx: &mut Context<R
             .ghost()
             .xsmall()
             .tooltip("设置")
-            .on_click(cx.listener(|this, _, _window, cx| this.open_settings(cx))),
+            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
     )
     .child(
         Button::new("btn-pin")

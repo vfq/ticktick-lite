@@ -44,6 +44,8 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi",
     # 单实例互斥体：CreateMutexW（BUG-0010）
     "Win32_System_Threading",
+    # 副窗口磁吸时避开左键按住拖动：GetAsyncKeyState / VK_LBUTTON（REQ-0014）
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 # ── 插件 ────────────────────────────────────────────────────

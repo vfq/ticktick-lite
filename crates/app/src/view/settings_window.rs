@@ -18,7 +18,6 @@ use toktok_core::model::{TAG_PALETTE, color_to_hex};
 use toktok_core::settings::{OPACITY_MAX, OPACITY_MIN, ThemeChoice};
 use toktok_store::{Store, TagCount};
 
-use crate::platform;
 use crate::settings_store::{SettingsChanged, SettingsStore};
 use crate::theme_ext as tx;
 
@@ -57,9 +56,11 @@ impl Section {
 
 /// 打开设置窗口；已存在则把它提到前台，避免开出多个副本。
 ///
-/// `handle` 由主窗持有。判活靠 `AnyWindowHandle::update`——窗口关闭后它会返回 Err。
+/// 首次打开默认与主窗横向并排（按主窗位置自动选左/右侧），保留自由拖动与
+/// 靠拢磁吸（REQ-0014）。`handle` 由主窗持有，判活靠 `AnyWindowHandle::update`。
 pub fn open_or_focus(
     handle: &mut Option<AnyWindowHandle>,
+    main_window: &Window,
     cx: &mut App,
     store: Store,
     settings: Entity<SettingsStore>,
@@ -74,29 +75,26 @@ pub fn open_or_focus(
         *handle = None;
     }
 
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(WIN_W), px(WIN_H)),
-            cx,
-        ))),
-        titlebar: None,
-        window_min_size: Some(size(px(WIN_W), px(420.0))),
-        ..Default::default()
+    let s = settings.read(cx).get();
+    let spec = super::dock::DockedSpec {
+        title: "设置 - Toktok",
+        width: WIN_W,
+        height: WIN_H,
+        min_height: Some(420.0),
+        resizable: true,
+        topmost: s.topmost,
+        theme: s.theme,
     };
 
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| SettingsWindow::new(window, cx, store, settings))
-    });
+    let opened = super::dock::open_docked(
+        main_window,
+        spec,
+        move |window, cx| cx.new(|cx| SettingsWindow::new(window, cx, store, settings)),
+        cx,
+    );
 
     match opened {
-        Ok((new_handle, _view)) => {
-            // 与主窗同一个坑（BUG-0003）：gpui-pre-windows 的 show=true 分支拿
-            // showCmd=SW_HIDE 的 placement 调 SetWindowPlacement，窗口建好却不显示。
-            // 设置窗走的是另一条 open_window，必须同样补一次显式显示。
-            let _ = new_handle.update(cx, |_, window, _| platform::show_window(window));
-            *handle = Some(new_handle);
-        }
+        Ok((new_handle, _view)) => *handle = Some(new_handle),
         Err(e) => log::error!("打开设置窗口失败: {e}"),
     }
 }

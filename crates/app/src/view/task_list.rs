@@ -140,6 +140,9 @@ fn render_row(view: &RootView, ix: usize, cx: &mut Context<RootView>) -> AnyElem
 fn render_group_header(prio: Priority, count: usize) -> Div {
     div()
         .h(px(tx::GROUP_H))
+        // BUG-0016：VirtualList 对每行调用 layout_as_root，auto 宽度会收缩成内容宽，
+        // 必须显式 w_full() 才能占满视口宽度
+        .w_full()
         .flex()
         .flex_row()
         .items_center()
@@ -353,6 +356,9 @@ fn render_task_row(
     let mut row = div()
         .id(SharedString::from(format!("task-{}", task.id)))
         .h(px(height))
+        // BUG-0016：虚拟列表按根节点布局每行，不声明 w_full 时宽度=内容最大宽度，
+        // 任务行的 hover 底色 / 外框就不会横向占满视口
+        .w_full()
         .flex()
         .flex_col()
         .justify_center()

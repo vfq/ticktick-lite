@@ -3,9 +3,11 @@
 //! 显示层约定（ADR-0008）：
 //! - UI 线程不做任何 IO，读写全部经 [`RootView::submit`] 转到后台 tokio；
 //! - 列表用虚拟滚动，只渲染可视区内的行（REQ-0005 AC-5）；
-//! - 弹层一律走组件库的 `Dialog` / `AlertDialog`（[`dialogs`]）。
+//! - 副窗口（设置 / 任务编辑 / 清单编辑 / 导出 / 删除确认）一律以独立窗口打开，
+//!   与主窗横向并排并可磁吸吸附（[`dock`]，REQ-0014）。
 
 mod dialogs;
+pub(crate) mod dock;
 mod settings_window;
 mod sidebar;
 mod task_list;
@@ -49,6 +51,13 @@ pub struct RootView {
     pub(crate) settings: Entity<SettingsStore>,
     /// 已打开的设置窗口句柄（用于判活与去重）
     pub(crate) settings_window: Option<AnyWindowHandle>,
+    /// 其余副窗口句柄：同类窗口只保留一个（再次打开先关旧再开新）
+    pub(crate) task_editor_window: Option<AnyWindowHandle>,
+    pub(crate) vault_editor_window: Option<AnyWindowHandle>,
+    pub(crate) export_window: Option<AnyWindowHandle>,
+    pub(crate) confirm_window: Option<AnyWindowHandle>,
+    /// 主窗的原生句柄快照：rfd 文件对话框的 owner 固定用主窗，不受副窗先关影响
+    main_dialog_parent: Option<platform::DialogParent>,
     pub(crate) vaults: Vec<Vault>,
     /// 全部标签（编辑器可选列表 + 筛选条显示名字），随 reload 刷新
     pub(crate) all_tags: Vec<Tag>,
@@ -175,6 +184,11 @@ impl RootView {
             store,
             settings,
             settings_window: None,
+            task_editor_window: None,
+            vault_editor_window: None,
+            export_window: None,
+            confirm_window: None,
+            main_dialog_parent: platform::dialog_parent(window),
             vaults: Vec::new(),
             all_tags: Vec::new(),
             tasks: Vec::new(),
@@ -300,9 +314,10 @@ impl RootView {
         crate::bridge::submit_in(self.store.clone(), window, cx, work, after);
     }
 
-    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, window: &Window, cx: &mut Context<Self>) {
         settings_window::open_or_focus(
             &mut self.settings_window,
+            window,
             cx,
             self.store.clone(),
             self.settings.clone(),
@@ -328,10 +343,23 @@ impl RootView {
             }
         })
         .detach();
-        if let Some(handle) = self.settings_window.take() {
-            let _ = handle.update(cx, |_, w, _| w.remove_window());
-        }
+        self.close_all_secondary_windows(cx);
         platform::hide_window(window);
+    }
+
+    /// 主窗隐藏到托盘时关闭全部副窗口：托盘中没有副窗口的入口，留着会成为孤儿窗口。
+    fn close_all_secondary_windows(&mut self, cx: &mut App) {
+        for slot in [
+            &mut self.settings_window,
+            &mut self.task_editor_window,
+            &mut self.vault_editor_window,
+            &mut self.export_window,
+            &mut self.confirm_window,
+        ] {
+            if let Some(h) = slot.take() {
+                let _ = h.update(cx, |_, w, _| w.remove_window());
+            }
+        }
     }
 
     /// 标题栏番茄钟入口的文案（Idle 时是 🍅，计时中是倒计时）。
@@ -478,14 +506,27 @@ impl RootView {
     // 对话框入口
     // ------------------------------------------------------------------
 
-    /// 打开任务编辑器。编辑既有任务时先异步取回来再开层——表单要在创建时
-    /// 就把输入框填好，否则会先闪一下空标题。
+    /// 同类副窗只留一个：打开新窗口前先关掉槽位里已有的旧窗口。
+    fn close_slot(slot: &mut Option<AnyWindowHandle>, cx: &mut App) {
+        if let Some(h) = slot.take() {
+            let _ = h.update(cx, |_, w, _| w.remove_window());
+        }
+    }
+
+    fn window_prefs(&self, cx: &App) -> (bool, toktok_core::ThemeChoice) {
+        let s = self.settings.read(cx).get();
+        (s.topmost, s.theme)
+    }
+
+    /// 打开任务编辑器（独立吸附窗口，REQ-0014）。编辑既有任务时先异步取回来
+    /// 再开窗——表单要在创建时就把输入框填好，否则会先闪一下空标题。
     pub(crate) fn open_task_editor(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
         task_id: Option<String>,
     ) {
+        Self::close_slot(&mut self.task_editor_window, cx);
         let owner = cx.entity().downgrade();
         let vaults = self.vaults.clone();
         let all_tags = self.all_tags.clone();
@@ -494,26 +535,40 @@ impl RootView {
             .clone()
             .or_else(|| self.vaults.first().map(|v| v.id.clone()))
             .unwrap_or_default();
+        let (topmost, theme) = self.window_prefs(cx);
 
         match task_id {
-            None => {
-                dialogs::open_task_editor(window, cx, owner, None, vaults, all_tags, default_vault)
-            }
+            None => dialogs::open_task_editor(
+                window,
+                cx,
+                owner,
+                None,
+                vaults,
+                all_tags,
+                default_vault,
+                topmost,
+                theme,
+            ),
             Some(id) => {
                 self.submit_in(
                     window,
                     cx,
                     move |store| async move { store.get_task(id).await },
                     move |this, result, window, cx| match result {
-                        Ok(task) => dialogs::open_task_editor(
-                            window,
-                            cx,
-                            owner,
-                            Some(task),
-                            vaults,
-                            all_tags,
-                            default_vault,
-                        ),
+                        Ok(task) => {
+                            Self::close_slot(&mut this.task_editor_window, cx);
+                            dialogs::open_task_editor(
+                                window,
+                                cx,
+                                owner,
+                                Some(task),
+                                vaults,
+                                all_tags,
+                                default_vault,
+                                topmost,
+                                theme,
+                            )
+                        }
                         Err(e) => {
                             this.show_toast(format!("读取任务失败: {e}"), ToastKind::Error, cx)
                         }
@@ -529,22 +584,34 @@ impl RootView {
         cx: &mut Context<Self>,
         vault_id: Option<String>,
     ) {
+        Self::close_slot(&mut self.vault_editor_window, cx);
         let initial = vault_id
             .as_ref()
             .and_then(|id| self.vaults.iter().find(|v| &v.id == id))
             .map(|v| v.name.clone())
             .unwrap_or_default();
         let owner = cx.entity().downgrade();
-        dialogs::open_vault_editor(window, cx, owner, vault_id, initial);
+        let (topmost, theme) = self.window_prefs(cx);
+        dialogs::open_vault_editor(window, cx, owner, vault_id, initial, topmost, theme);
     }
 
     pub(crate) fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::close_slot(&mut self.export_window, cx);
         let vault_id = self
             .filter_vault
             .clone()
             .or_else(|| self.vaults.first().map(|v| v.id.clone()));
         let owner = cx.entity().downgrade();
-        dialogs::open_export(window, cx, owner, self.vaults.clone(), vault_id);
+        let (topmost, theme) = self.window_prefs(cx);
+        dialogs::open_export(
+            window,
+            cx,
+            owner,
+            self.vaults.clone(),
+            vault_id,
+            topmost,
+            theme,
+        );
     }
 
     pub(crate) fn open_confirm_delete_task(
@@ -554,8 +621,10 @@ impl RootView {
         id: String,
         title: String,
     ) {
+        Self::close_slot(&mut self.confirm_window, cx);
         let owner = cx.entity().downgrade();
-        dialogs::confirm_delete_task(window, cx, owner, id, title);
+        let (topmost, theme) = self.window_prefs(cx);
+        dialogs::confirm_delete_task(window, cx, owner, id, title, topmost, theme);
     }
 
     pub(crate) fn open_confirm_delete_vault(
@@ -565,8 +634,10 @@ impl RootView {
         id: String,
         name: String,
     ) {
+        Self::close_slot(&mut self.confirm_window, cx);
         let owner = cx.entity().downgrade();
-        dialogs::confirm_delete_vault(window, cx, owner, id, name);
+        let (topmost, theme) = self.window_prefs(cx);
+        dialogs::confirm_delete_vault(window, cx, owner, id, name, topmost, theme);
     }
 
     // ------------------------------------------------------------------
@@ -640,12 +711,7 @@ impl RootView {
     /// 里直接调用，消息循环会重入 gpui 窗口过程，撞上窗口的 `RefCell` 可变借用
     /// 刷屏 `RefCell already borrowed`（BUG-0014）。所以对话框在 gpui 后台线程
     /// 上弹，UI 线程照常泵事件；父窗口句柄用 [`platform::dialog_parent`] 带过去。
-    pub(crate) fn export_vault(
-        &mut self,
-        vault_id: String,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn export_vault(&mut self, vault_id: String, cx: &mut Context<Self>) {
         let vault_name = self
             .vaults
             .iter()
@@ -653,7 +719,9 @@ impl RootView {
             .map(|v| v.name.clone())
             .unwrap_or_else(|| "export".to_string());
         let default_name = format!("toktok-{vault_name}-已完成.json");
-        let parent = platform::dialog_parent(window);
+        // owner 固定用主窗：导出选项副窗口发起导出后会立即关闭，
+        // 若拿副窗句柄当 owner，保存对话框打开时 owner 已被销毁。
+        let parent = self.main_dialog_parent;
         let dialog = cx.background_spawn(async move {
             let mut d = rfd::FileDialog::new()
                 .set_title("导出已完成任务为 JSON")
@@ -895,15 +963,33 @@ impl RootView {
 
         for tag in &self.all_tags {
             let picked = self.quick_tags.iter().any(|n| n == &tag.name);
-            // 未选中用中性灰：这里不承载标签色，选中才亮起来（与编辑器一致）
-            let (bg, fg, border) = if picked {
-                tx::tag_chip_colors(tag.color_hex())
+            // BUG-0015：选中态不再只换淡色 tint——有的标签颜色本身就是灰（如 #6B7280），
+            // 与未选中的 TEXT_MUTED 完全相同，看起来「选了跟没选一样」。
+            // 现在选中用「实心标签色底 + 白字加粗 + ✓ 前缀」，未选中用「透明底 + 灰字 + 细描边」。
+            let hex = tag.color_hex();
+            let solid: Hsla = rgb(hex).into();
+            let (bg, fg, border): (Hsla, Hsla, Hsla) = if picked {
+                (solid, rgb(0xFFFFFF).into(), solid)
             } else {
-                tx::tag_chip_colors(tx::TEXT_MUTED)
+                (
+                    gpui_kit::Hsla::default(),
+                    tx::rgba(tx::TEXT_MUTED).into(),
+                    tx::rgba(tx::BORDER).into(),
+                )
+            };
+            let del_fg = if picked {
+                gpui_kit::rgba(0xFFFFFFD9).into()
+            } else {
+                tx::rgba(tx::TEXT_FAINT)
             };
             let name_for_toggle = tag.name.clone();
             let id_for_delete = tag.id.clone();
             let name_for_delete = tag.name.clone();
+            let label = if picked {
+                format!("✓ {}", tag.name)
+            } else {
+                tag.name.clone()
+            };
             // 标签 pill = 名称 span（点选/取消）+ × span（直接删除，REQ-0013）。
             // 两个 span 各自挂 on_click 而不是挂在 Tag 上：gpui 的点击会向祖先冒泡，
             // 且 stop_propagation 拦不住（BUG-0008），拆成兄弟热区最省事。
@@ -920,6 +1006,7 @@ impl RootView {
                             .min_w_0()
                             .truncate()
                             .cursor_pointer()
+                            .when(picked, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 match this.quick_tags.iter().position(|n| n == &name_for_toggle) {
                                     Some(pos) => {
@@ -931,7 +1018,7 @@ impl RootView {
                                     .update(cx, |state, cx| state.focus(window, cx));
                                 cx.notify();
                             }))
-                            .child(tag.name.clone()),
+                            .child(label),
                     )
                     .child(
                         div()
@@ -939,8 +1026,8 @@ impl RootView {
                             .flex_shrink_0()
                             .cursor_pointer()
                             .pl_1()
-                            .text_color(tx::rgba(tx::TEXT_FAINT))
-                            .hover(|s| s.text_color(tx::rgba(tx::DANGER)))
+                            .text_color(del_fg)
+                            .when(!picked, |d| d.hover(|s| s.text_color(tx::rgba(tx::DANGER))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.delete_tag_now(
                                     id_for_delete.clone(),

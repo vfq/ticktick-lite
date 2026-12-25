@@ -6,6 +6,7 @@
 //!
 //! 因此这里的逻辑可以毫秒级单测，也能被任意前端复用。
 
+pub mod dock;
 pub mod error;
 pub mod export;
 pub mod model;

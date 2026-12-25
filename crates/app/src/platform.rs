@@ -5,6 +5,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
     RawWindowHandle, Win32WindowHandle, WindowHandle, WindowsDisplayHandle,
 };
+use toktok_core::dock::Rect as CoreRect;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Registry::{
@@ -14,9 +15,11 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GWLP_HWNDPARENT, GetClientRect, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow,
+    IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
 };
 use windows::core::PCWSTR;
 
@@ -152,10 +155,13 @@ pub fn set_window_translucency(window: &Window, opacity_percent: u32) -> bool {
 /// `SetWindowPos` 会同步派发 `WM_MOVE`，gpui 的移动回调当场再借一次窗口，
 /// 撞上 `RefCell already borrowed`。调用方应在 `update` 返回之后直接拿 `hwnd` 调。
 pub fn move_client_origin_to(hwnd: HWND, scale: f32, x: i32, y: i32) {
+    if !unsafe { IsWindow(hwnd) }.as_bool() {
+        return;
+    }
     let target_x = (x as f32 * scale).round() as i32;
     let target_y = (y as f32 * scale).round() as i32;
     unsafe {
-        let mut client = POINT::default();
+        let mut client = POINT { x: 0, y: 0 };
         if !ClientToScreen(hwnd, &mut client).as_bool() {
             return;
         }
@@ -176,6 +182,50 @@ pub fn move_client_origin_to(hwnd: HWND, scale: f32, x: i32, y: i32) {
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         );
+    }
+}
+
+/// 用 Win32 实测窗口客户区在屏幕上的逻辑矩形 `(x, y, w, h)`。
+///
+/// 直接 `ClientToScreen` + `GetClientRect`，不走 gpui 缓存的 `origin`（其内部按
+/// 边框偏移均分推算，纵向有 4px 偏差），保证副窗口与主窗并排贴齐时没有缝隙或重叠。
+/// 只读坐标、不派发任何消息，在任意闭包里调用都安全。
+pub fn client_rect_logical(hwnd: HWND, scale: f32) -> Option<CoreRect> {
+    let scale = scale.max(0.1);
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if !ClientToScreen(hwnd, &mut pt).as_bool() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_err() {
+            return None;
+        }
+        Some(CoreRect::new(
+            pt.x as f32 / scale,
+            pt.y as f32 / scale,
+            (rc.right - rc.left) as f32 / scale,
+            (rc.bottom - rc.top) as f32 / scale,
+        ))
+    }
+}
+
+/// 鼠标左键当前是否按住（副窗磁吸在拖动期间不抢光标，松开停稳后再对齐）。
+pub fn left_button_down() -> bool {
+    unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0 }
+}
+
+/// 把副窗设为 `owner` 窗口的从属窗口（不建立 `WS_CHILD`，不限制拖动）。
+///
+/// Win32 保证 owned 窗口在 Z 序上始终位于其 owner 之上，并且 owner 隐藏时一并隐藏，
+/// 因此副窗不需要全局置顶也不会掉到主窗后面。
+/// **在 `window.update` 闭包外调用**：改 owner 会触发窗口位置变更通知。
+pub fn set_window_owner(hwnd: HWND, owner: HWND) {
+    if !unsafe { IsWindow(hwnd) }.as_bool() || !unsafe { IsWindow(owner) }.as_bool() {
+        return;
+    }
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner.0 as isize);
     }
 }
 
