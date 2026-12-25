@@ -467,6 +467,6 @@ mod tests {
         assert_eq!(back.tasks[0].title, "任务");
         assert_eq!(back.tasks[0].note.as_deref(), Some("备注"));
         assert_eq!(back.tasks[0].tags[0].color, "#2563EB");
-        assert_eq!(back.tasks[0].pomodoros[0].finished, true);
+        assert!(back.tasks[0].pomodoros[0].finished);
     }
 }
