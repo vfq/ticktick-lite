@@ -316,7 +316,9 @@ impl TaskEditorForm {
                         Tag::custom(bg, fg, border)
                             .rounded_full()
                             .xsmall()
-                            .child(format!("{name} ✕")),
+                            .min_w_0()
+                            .max_w(px(180.0))
+                            .child(div().min_w_0().truncate().child(format!("{name} ✕"))),
                     ),
             );
         }
@@ -338,7 +340,9 @@ impl TaskEditorForm {
                         Tag::custom(bg, fg, border)
                             .rounded_full()
                             .xsmall()
-                            .child(tag.name.clone()),
+                            .min_w_0()
+                            .max_w(px(180.0))
+                            .child(div().min_w_0().truncate().child(tag.name.clone())),
                     ),
             );
         }
@@ -531,14 +535,14 @@ impl ExportForm {
         }
     }
 
-    fn start_export(&mut self, cx: &mut Context<Self>) -> bool {
+    fn start_export(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(vault_id) = self.vault_id.clone() else {
             self.error = Some("请先选择要导出的清单".to_string());
             cx.notify();
             return false;
         };
         let owner = self.owner.clone();
-        match owner.update(cx, |view, cx| view.export_vault(vault_id, cx)) {
+        match owner.update(cx, |view, cx| view.export_vault(vault_id, window, cx)) {
             Ok(()) => true,
             Err(_) => {
                 self.error = Some("窗口已关闭，无法导出".to_string());
@@ -620,7 +624,7 @@ pub fn open_export(
                             .on_click({
                                 let form = for_ok.clone();
                                 move |_, window, cx| {
-                                    if form.update(cx, |f, cx| f.start_export(cx)) {
+                                    if form.update(cx, |f, cx| f.start_export(window, cx)) {
                                         window.close_dialog(cx);
                                     }
                                 }

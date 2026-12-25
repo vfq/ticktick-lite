@@ -5,10 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use toktok_core::export::{ExportFile, parse_priority, parse_ts};
 use toktok_core::model::{
     PomodoroKind, PomodoroSession, Priority, Tag, Task, TaskStatus, Vault, new_id, now_ts,
     tag_color_or_default,
 };
+use toktok_core::settings::{parse_window_pos, window_pos_pairs};
 use toktok_core::{Error, Result};
 
 use crate::entity;
@@ -788,34 +790,228 @@ pub(crate) async fn load_settings(db: &mut toasty::Db) -> Result<HashMap<String,
     Ok(rows.into_iter().map(|r| (r.key, r.value)).collect())
 }
 
+/// 写单个设置键（upsert）。
+async fn upsert_setting(db: &mut toasty::Db, key: &str, value: &str) -> Result<()> {
+    let rows = entity::Setting::filter(entity::Setting::fields().key().eq(key))
+        .exec(db)
+        .await
+        .map_err(db_err)?;
+    match rows.into_iter().next() {
+        Some(mut row) => {
+            row.update()
+                .value(value.to_string())
+                .exec(db)
+                .await
+                .map_err(db_err)?;
+        }
+        None => {
+            toasty::create!(entity::Setting {
+                key: key.to_string(),
+                value: value.to_string(),
+            })
+            .exec(db)
+            .await
+            .map_err(db_err)?;
+        }
+    }
+    Ok(())
+}
+
 /// 全量写入给定的键值对（upsert 语义）。
 pub(crate) async fn save_settings(
     db: &mut toasty::Db,
     pairs: &[(&'static str, String)],
 ) -> Result<()> {
     for (key, value) in pairs {
-        let rows = entity::Setting::filter(entity::Setting::fields().key().eq(*key))
+        upsert_setting(db, key, value).await?;
+    }
+    Ok(())
+}
+
+/// 读取主窗最后位置。缺键或值非法时返回 `None`（调用方回落居中）。
+pub(crate) async fn load_window_pos(db: &mut toasty::Db) -> Result<Option<(i32, i32)>> {
+    let pairs = load_settings(db).await?;
+    Ok(parse_window_pos(&pairs))
+}
+
+/// 保存主窗最后位置。只写位置相关的两个键，不触碰其他设置。
+pub(crate) async fn save_window_pos(db: &mut toasty::Db, x: i32, y: i32) -> Result<()> {
+    for (key, value) in window_pos_pairs(x, y) {
+        upsert_setting(db, key, &value).await?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 导入（JSON → 数据库）
+// ---------------------------------------------------------------------------
+
+/// 一次导入的结果，供 UI 提示用。
+#[derive(Debug, Clone, Default)]
+pub struct ImportSummary {
+    pub vault_name: String,
+    pub vault_created: bool,
+    pub imported: usize,
+    /// 因 id 已存在而跳过（重复导入幂等）
+    pub skipped: usize,
+    pub tags_created: usize,
+    pub pomodoros: usize,
+}
+
+/// 把解析好的导出文件写回数据库。
+///
+/// 约定：
+/// - 清单按**名称**匹配，不存在则新建；
+/// - 任务 id 已存在则跳过——重复导入同一份文件不会产生副本，升级场景也不会
+///   把库里原有任务再插一遍；
+/// - 标签按名称复用；缺失颜色时按名称派生；
+/// - 导出文件里的任务都是已完成项，这里按已完成写入（缺 `completed_at` 时用
+///   `created_at` 补上，保证「已完成必有完成时间」的不变量）；
+/// - 导出没有逐条番茄记录但带有 `total_focus_secs` 时，补一条合成的专注记录，
+///   避免升级后专注时长统计归零。
+pub(crate) async fn import_export(db: &mut toasty::Db, file: ExportFile) -> Result<ImportSummary> {
+    let vault_name = {
+        let n = file.vault.name.trim();
+        if n.is_empty() { "导入" } else { n }.to_string()
+    };
+    let existing = entity::Vault::filter(entity::Vault::fields().name().eq(vault_name.as_str()))
+        .exec(db)
+        .await
+        .map_err(db_err)?;
+    let (vault_id, vault_created) = match existing.into_iter().next() {
+        Some(v) => (v.id, false),
+        None => (create_vault(db, &vault_name, None).await?.id, true),
+    };
+
+    let mut summary = ImportSummary {
+        vault_name,
+        vault_created,
+        ..Default::default()
+    };
+    let now = now_ts();
+
+    for task in file.tasks {
+        let raw_id = task.id.trim();
+        let id = if raw_id.is_empty() {
+            new_id()
+        } else {
+            raw_id.to_string()
+        };
+        let exists = entity::Task::filter(entity::Task::fields().id().eq(id.as_str()))
             .exec(db)
             .await
             .map_err(db_err)?;
-        match rows.into_iter().next() {
-            Some(mut row) => {
-                row.update()
-                    .value(value.clone())
+        if !exists.is_empty() {
+            summary.skipped += 1;
+            continue;
+        }
+
+        let title = {
+            let t = task.title.trim();
+            if t.is_empty() { "未命名任务" } else { t }.to_string()
+        };
+        let created_at = parse_ts(&task.created_at).unwrap_or(now);
+        let completed_at = task
+            .completed_at
+            .as_deref()
+            .and_then(parse_ts)
+            .or(Some(created_at));
+        let due_at = task.due_at.as_deref().and_then(parse_ts);
+
+        toasty::create!(entity::Task {
+            id: id.clone(),
+            vault_id: vault_id.clone(),
+            title,
+            note: task.note.clone(),
+            priority: parse_priority(&task.priority).as_i64(),
+            status: TaskStatus::Completed.as_str().to_string(),
+            due_at,
+            completed_at,
+            sort_order: 0,
+            created_at,
+            updated_at: now,
+        })
+        .exec(db)
+        .await
+        .map_err(db_err)?;
+
+        let mut seen = HashSet::new();
+        for tag in &task.tags {
+            let name = tag.name.trim();
+            if name.is_empty() || !seen.insert(name.to_string()) {
+                continue;
+            }
+            let rows = entity::Tag::filter(entity::Tag::fields().name().eq(name))
+                .exec(db)
+                .await
+                .map_err(db_err)?;
+            let tag_id = match rows.into_iter().next() {
+                Some(row) => row.id,
+                None => {
+                    let color = tag_color_or_default(Some(&tag.color), name);
+                    let row = toasty::create!(entity::Tag {
+                        id: new_id(),
+                        name: name.to_string(),
+                        color: Some(color),
+                    })
                     .exec(db)
                     .await
-                    .map_err(db_err)?;
-            }
-            None => {
-                toasty::create!(entity::Setting {
-                    key: (*key).to_string(),
-                    value: value.clone(),
+                    .map_err(|e| unique_err(e, || format!("标签「{name}」已存在")))?;
+                    summary.tags_created += 1;
+                    row.id
+                }
+            };
+            toasty::create!(entity::TaskTag {
+                task_id: id.clone(),
+                tag_id,
+            })
+            .exec(db)
+            .await
+            .map_err(db_err)?;
+        }
+
+        // 番茄记录：优先用逐条记录；只有汇总时长时补一条合成记录
+        if task.pomodoros.is_empty() && task.total_focus_secs > 0 {
+            let actual = task.total_focus_secs;
+            let started_at = completed_at.unwrap_or(created_at);
+            toasty::create!(entity::PomodoroSession {
+                id: new_id(),
+                task_id: Some(id.clone()),
+                kind: PomodoroKind::Focus.as_str().to_string(),
+                planned_secs: actual,
+                actual_secs: actual,
+                started_at,
+                ended_at: Some(started_at + actual),
+                finished: true,
+            })
+            .exec(db)
+            .await
+            .map_err(db_err)?;
+            summary.pomodoros += 1;
+        } else {
+            for p in &task.pomodoros {
+                let started_at =
+                    parse_ts(&p.started_at).unwrap_or_else(|| completed_at.unwrap_or(created_at));
+                let actual = p.actual_secs.max(0);
+                toasty::create!(entity::PomodoroSession {
+                    id: new_id(),
+                    task_id: Some(id.clone()),
+                    kind: PomodoroKind::Focus.as_str().to_string(),
+                    planned_secs: p.planned_secs.max(0),
+                    actual_secs: actual,
+                    started_at,
+                    ended_at: Some(started_at + actual),
+                    finished: p.finished,
                 })
                 .exec(db)
                 .await
                 .map_err(db_err)?;
+                summary.pomodoros += 1;
             }
         }
+
+        summary.imported += 1;
     }
-    Ok(())
+
+    Ok(summary)
 }

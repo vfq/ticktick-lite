@@ -12,7 +12,7 @@
 mod entity;
 mod repo;
 
-pub use repo::{NewTask, TagCount, TaskEdit, TaskFilter};
+pub use repo::{ImportSummary, NewTask, TagCount, TaskEdit, TaskFilter};
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -454,6 +454,24 @@ impl Store {
         .await
     }
 
+    /// 主窗最后位置；缺键或非法值返回 `None`。
+    pub async fn load_window_pos(&self) -> Result<Option<(i32, i32)>> {
+        self.run(|db| async move {
+            let mut db = db.lock().await;
+            repo::load_window_pos(&mut db).await
+        })
+        .await
+    }
+
+    /// 保存主窗最后位置（只写两个位置键，不碰其他设置）。
+    pub async fn save_window_pos(&self, x: i32, y: i32) -> Result<()> {
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::save_window_pos(&mut db, x, y).await
+        })
+        .await
+    }
+
     // ── 导出 ────────────────────────────────────────────────
 
     /// 组装某个清单的导出数据（只含已完成任务，含标签与番茄记录）。
@@ -473,6 +491,17 @@ impl Store {
             let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
             let sessions = repo::pomodoros_for_tasks(&mut db, &ids).await?;
             Ok(build_export(&vault, &tasks, &sessions))
+        })
+        .await
+    }
+
+    /// 把 `parse_export` 解析出的导出文件写入数据库（REQ-0010）。
+    ///
+    /// 幂等：任务 id 已存在时跳过，重复导入同一份文件不会翻倍。
+    pub async fn import_export(&self, file: ExportFile) -> Result<ImportSummary> {
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::import_export(&mut db, file).await
         })
         .await
     }

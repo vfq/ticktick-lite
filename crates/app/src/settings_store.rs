@@ -10,6 +10,7 @@
 use gpui_kit::EventEmitter;
 use gpui_kit::prelude::*;
 use toktok_core::AppSettings;
+use toktok_core::settings::clamp_opacity;
 use toktok_store::Store;
 
 /// 设置已变更。订阅方通常只需在回调里重读 [`SettingsStore::get`]。
@@ -43,6 +44,7 @@ impl SettingsStore {
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppSettings)) {
         let mut next = self.settings;
         f(&mut next);
+        next.opacity = clamp_opacity(next.opacity);
         next.pomodoro = next.pomodoro.clamped();
         if next == self.settings {
             return;

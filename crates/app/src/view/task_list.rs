@@ -280,7 +280,11 @@ fn render_task_row(
         meta = meta.child(
             div()
                 .id(SharedString::from(format!("tag-{}-{}", task.id, tag.id)))
-                .flex_shrink_0()
+                // BUG-0012：单个 chip 最宽 120px，放不下时收缩并截断名称，
+                // 不能把整行撑出视口
+                .min_w_0()
+                .max_w(px(120.0))
+                .flex_shrink_1()
                 .cursor_pointer()
                 // Tag 是 RenderOnce，本身不带交互态，点按交给外层 div
                 .when(active, |el| el.border_1().rounded_full().border_color(fg))
@@ -291,7 +295,8 @@ fn render_task_row(
                     Tag::custom(bg, fg, border)
                         .rounded_full()
                         .xsmall()
-                        .child(tag.name.clone()),
+                        .min_w_0()
+                        .child(div().min_w_0().truncate().child(tag.name.clone())),
                 ),
         );
     }

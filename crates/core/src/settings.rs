@@ -19,6 +19,20 @@ use serde::{Deserialize, Serialize};
 pub const KEY_UI_TOPMOST: &str = "ui.topmost";
 pub const KEY_UI_SHOW_COMPLETED: &str = "ui.show_completed";
 pub const KEY_UI_THEME: &str = "ui.theme";
+/// 主窗整体透明度（百分比）：50–100，默认 100
+pub const KEY_UI_OPACITY: &str = "ui.opacity";
+/// 主窗最后位置（逻辑像素，左上角）。由窗口边界观察者写入，不属于 [`AppSettings`]。
+pub const KEY_UI_WINDOW_X: &str = "ui.window_x";
+pub const KEY_UI_WINDOW_Y: &str = "ui.window_y";
+
+/// 透明度可调范围（百分比）。下限 50% 保证文字仍可辨认。
+pub const OPACITY_MIN: u32 = 50;
+pub const OPACITY_MAX: u32 = 100;
+/// 默认不透明
+pub const OPACITY_DEFAULT: u32 = 100;
+
+/// 窗口坐标的合理范围（多显示器下允许负坐标，但拒绝明显损坏的值）。
+const WINDOW_POS_LIMIT: i32 = 100_000;
 pub const KEY_POMODORO_FOCUS: &str = "pomodoro.focus_mins";
 pub const KEY_POMODORO_SHORT_BREAK: &str = "pomodoro.short_break_mins";
 pub const KEY_POMODORO_LONG_BREAK: &str = "pomodoro.long_break_mins";
@@ -129,7 +143,7 @@ impl ThemeChoice {
 // 应用设置
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     /// 主窗是否始终置顶
     pub topmost: bool,
@@ -137,7 +151,21 @@ pub struct AppSettings {
     pub show_completed: bool,
     /// 深浅色主题
     pub theme: ThemeChoice,
+    /// 整窗透明度（百分比，50–100）
+    pub opacity: u32,
     pub pomodoro: PomodoroConfig,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            topmost: false,
+            show_completed: false,
+            theme: ThemeChoice::System,
+            opacity: OPACITY_DEFAULT,
+            pomodoro: PomodoroConfig::default(),
+        }
+    }
 }
 
 impl AppSettings {
@@ -167,15 +195,17 @@ impl AppSettings {
             ),
             notify: read_bool(pairs, KEY_POMODORO_NOTIFY, d.pomodoro.notify),
         };
+        let opacity = read_u32(pairs, &[KEY_UI_OPACITY], d.opacity);
         Self {
             topmost: read_bool(pairs, KEY_UI_TOPMOST, d.topmost),
             show_completed: read_bool(pairs, KEY_UI_SHOW_COMPLETED, d.show_completed),
             theme: read_theme(pairs, KEY_UI_THEME, d.theme),
+            opacity: clamp_opacity(opacity),
             pomodoro: pomo.clamped(),
         }
     }
 
-    /// 展开为写入用的 8 个键（写前 clamp，保证库里不会留下越界值）。
+    /// 展开为写入用的 9 个键（写前 clamp，保证库里不会留下越界值）。
     ///
     /// 只写新键；旧下划线键保持原样，便于回滚到旧版本时仍能读到原值。
     pub fn to_pairs(&self) -> Vec<(&'static str, String)> {
@@ -187,6 +217,7 @@ impl AppSettings {
                 bool_str(self.show_completed).to_string(),
             ),
             (KEY_UI_THEME, self.theme.as_str().to_string()),
+            (KEY_UI_OPACITY, clamp_opacity(self.opacity).to_string()),
             (KEY_POMODORO_FOCUS, pomo.focus_mins.to_string()),
             (KEY_POMODORO_SHORT_BREAK, pomo.short_break_mins.to_string()),
             (KEY_POMODORO_LONG_BREAK, pomo.long_break_mins.to_string()),
@@ -194,6 +225,29 @@ impl AppSettings {
             (KEY_POMODORO_NOTIFY, bool_str(pomo.notify).to_string()),
         ]
     }
+}
+
+/// 把透明度百分比钳制到 [`OPACITY_MIN`, `OPACITY_MAX`]。
+pub fn clamp_opacity(v: u32) -> u32 {
+    v.clamp(OPACITY_MIN, OPACITY_MAX)
+}
+
+/// 从设置键值对里读窗口最后位置；两键缺一或非法时返回 `None`（回落居中）。
+pub fn parse_window_pos(pairs: &HashMap<String, String>) -> Option<(i32, i32)> {
+    let x: i32 = pairs.get(KEY_UI_WINDOW_X)?.trim().parse().ok()?;
+    let y: i32 = pairs.get(KEY_UI_WINDOW_Y)?.trim().parse().ok()?;
+    if x.abs() > WINDOW_POS_LIMIT || y.abs() > WINDOW_POS_LIMIT {
+        return None;
+    }
+    Some((x, y))
+}
+
+/// 窗口位置对应的两个设置键值对。
+pub fn window_pos_pairs(x: i32, y: i32) -> [(&'static str, String); 2] {
+    [
+        (KEY_UI_WINDOW_X, x.to_string()),
+        (KEY_UI_WINDOW_Y, y.to_string()),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -267,6 +321,7 @@ mod tests {
             topmost: true,
             show_completed: true,
             theme: ThemeChoice::Dark,
+            opacity: 80,
             pomodoro: PomodoroConfig {
                 focus_mins: 50,
                 short_break_mins: 10,
@@ -354,5 +409,50 @@ mod tests {
             AppSettings::from_pairs(&map(&[])).theme,
             ThemeChoice::System
         );
+    }
+
+    #[test]
+    fn opacity_defaults_clamps_and_roundtrips() {
+        // 老库没有 ui.opacity：默认 100（不透明）
+        assert_eq!(AppSettings::from_pairs(&map(&[])).opacity, 100);
+        // 越界在两侧都钳制
+        assert_eq!(
+            AppSettings::from_pairs(&map(&[(KEY_UI_OPACITY, "10")])).opacity,
+            50
+        );
+        assert_eq!(
+            AppSettings::from_pairs(&map(&[(KEY_UI_OPACITY, "999")])).opacity,
+            100
+        );
+        let s = AppSettings {
+            opacity: 65,
+            ..AppSettings::default()
+        };
+        let back: HashMap<String, String> = s
+            .to_pairs()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(AppSettings::from_pairs(&back).opacity, 65);
+    }
+
+    #[test]
+    fn window_pos_roundtrip_and_rejects_garbage() {
+        let pairs: HashMap<String, String> = window_pos_pairs(-1200, 480)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        assert_eq!(parse_window_pos(&pairs), Some((-1200, 480)));
+
+        // 缺一个键 / 非数字 / 超出范围都不采纳
+        let mut missing = pairs.clone();
+        missing.remove(KEY_UI_WINDOW_Y);
+        assert_eq!(parse_window_pos(&missing), None);
+        let mut bad = pairs.clone();
+        bad.insert(KEY_UI_WINDOW_X.to_string(), "abc".to_string());
+        assert_eq!(parse_window_pos(&bad), None);
+        let mut huge = pairs;
+        huge.insert(KEY_UI_WINDOW_X.to_string(), "99999999".to_string());
+        assert_eq!(parse_window_pos(&huge), None);
     }
 }

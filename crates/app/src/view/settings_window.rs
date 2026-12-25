@@ -8,13 +8,14 @@
 
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, NumberInput};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use toktok_core::AppSettings;
 use toktok_core::model::{TAG_PALETTE, color_to_hex};
-use toktok_core::settings::ThemeChoice;
+use toktok_core::settings::{OPACITY_MAX, OPACITY_MIN, ThemeChoice};
 use toktok_store::{Store, TagCount};
 
 use crate::platform;
@@ -113,6 +114,9 @@ pub struct SettingsWindow {
     num_short: Entity<InputState>,
     num_long: Entity<InputState>,
     num_rounds: Entity<InputState>,
+    /// 主窗透明度滑杆（50–100%）。受控：值写回设置后由 `SettingsChanged`
+    /// 反向同步，外部（手改数据库）变更也能把滑杆拨到正确位置。
+    opacity_slider: Entity<SliderState>,
     /// 正在改名的标签：`(tag_id, 输入框)`
     rename: Option<(String, Entity<InputState>)>,
     /// 展开调色板的标签
@@ -145,9 +149,37 @@ impl SettingsWindow {
             &settings,
             window,
             |this, _store, _event: &SettingsChanged, window, cx| {
-                let theme = this.settings.read(cx).get().theme;
-                tx::apply(theme, Some(&mut *window), cx);
+                let s = this.settings.read(cx).get();
+                tx::apply(s.theme, Some(&mut *window), cx);
+                // 滑杆值同步（例如设置被外部修改）；拖动过程中值相等时不回写，
+                // 避免「拖动 → 广播 → set_value」抖动
+                let current = this.opacity_slider.read(cx).value().end();
+                if (current - s.opacity as f32).abs() >= 0.5 {
+                    this.opacity_slider.update(cx, |state, cx| {
+                        state.set_value(s.opacity as f32, window, cx);
+                    });
+                }
                 this.reload_tags(cx);
+                cx.notify();
+            },
+        ));
+
+        let initial_opacity = settings.read(cx).get().opacity;
+        let opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min(OPACITY_MIN as f32)
+                .max(OPACITY_MAX as f32)
+                .step(1.0)
+                .default_value(initial_opacity as f32)
+        });
+        subs.push(cx.subscribe_in(
+            &opacity_slider,
+            window,
+            |this, _state, event: &SliderEvent, _window, cx| {
+                let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+                let v = value.end().round() as u32;
+                this.settings
+                    .update(cx, |store, cx| store.edit(cx, |s| s.opacity = v));
                 cx.notify();
             },
         ));
@@ -180,6 +212,7 @@ impl SettingsWindow {
             num_short,
             num_long,
             num_rounds,
+            opacity_slider,
             rename: None,
             palette_for: None,
             delete_confirm: None,
@@ -226,6 +259,10 @@ impl SettingsWindow {
                         this.error = None;
                         this.new_tag
                             .update(cx, |state, cx| state.set_value("", window, cx));
+                        // BUG-0011：新标签还没有任何任务关联，主窗的标签清单
+                        // 必须收到广播才会重新拉取，否则快速添加里选不到它
+                        this.settings
+                            .update(cx, |store, cx| store.notify_changed(cx));
                     }
                     // 重名等冲突把原因显示在页脚，不弹窗打断
                     Err(e) => this.error = Some(e.to_string()),
@@ -295,6 +332,8 @@ impl SettingsWindow {
                         this.palette_for = None;
                         this.error = None;
                         this.reload_tags(cx);
+                        this.settings
+                            .update(cx, |store, cx| store.notify_changed(cx));
                     }
                 }
                 cx.notify();
@@ -314,6 +353,8 @@ impl SettingsWindow {
                         this.delete_confirm = None;
                         this.error = None;
                         this.reload_tags(cx);
+                        this.settings
+                            .update(cx, |store, cx| store.notify_changed(cx));
                     }
                 }
                 cx.notify();
@@ -515,6 +556,37 @@ impl SettingsWindow {
                     s.show_completed = v
                 }),
             ))
+            .child(setting_row_stacked(
+                "窗口透明度",
+                "50% – 100%，调低后待办小窗会透出桌面背景",
+                self.opacity_row(cx, s.opacity),
+            ))
+    }
+
+    /// 透明度滑杆 + 百分比读数。滑杆本身由组件库渲染，事件沿
+    /// `SliderEvent::Change/Release` 发回并写入设置（见 `SettingsWindow::new`）。
+    fn opacity_row(&self, _cx: &mut Context<Self>, opacity: u32) -> Stateful<Div> {
+        div()
+            .id("opacity-row")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Slider::new(&self.opacity_slider).horizontal().w_full()),
+            )
+            .child(
+                div()
+                    .w(px(44.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_sm()
+                    .text_color(tx::rgba(tx::TEXT_MUTED))
+                    .child(format!("{opacity}%")),
+            )
     }
 
     /// 三选一的分段控件。组件库没有 segmented control，用一排胶囊 Button 拼，
@@ -645,6 +717,8 @@ impl SettingsWindow {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(tx::rgba(tx::DANGER))
                                 .child(format!("删除「{}」？任务本身不会被删除", tag.name)),

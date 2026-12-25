@@ -294,6 +294,7 @@ async fn settings_round_trip() {
         topmost: true,
         show_completed: true,
         theme: toktok_core::ThemeChoice::Dark,
+        opacity: 70,
         pomodoro: PomodoroConfig {
             focus_mins: 45,
             short_break_mins: 10,
@@ -412,4 +413,152 @@ async fn ensure_tags_is_idempotent() {
         .unwrap();
     assert_eq!(again, ids, "同名标签应复用已有 id");
     assert_eq!(store.list_tags().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn import_export_restores_tasks_and_is_idempotent() {
+    use toktok_core::export::{parse_export, to_json};
+
+    let (_dir_a, source) = setup().await;
+    let vault = source.create_vault("工作".into(), None).await.unwrap();
+    let mut task = new_task(&vault.id, "要迁移的任务");
+    task.tag_names = vec!["周报".into()];
+    task.priority = Priority::High;
+    let task = source.create_task(task).await.unwrap();
+    source
+        .set_task_status(task.id.clone(), TaskStatus::Completed)
+        .await
+        .unwrap();
+    source
+        .insert_pomodoro_session(PomodoroSession {
+            id: new_id(),
+            task_id: Some(task.id.clone()),
+            kind: PomodoroKind::Focus,
+            planned_secs: 1500,
+            actual_secs: 1500,
+            started_at: now_ts(),
+            ended_at: Some(now_ts()),
+            finished: true,
+        })
+        .await
+        .unwrap();
+    let file = source.export_vault(vault.id.clone()).await.unwrap();
+    let json = to_json(&file).unwrap();
+
+    // 导入到一台「新版本」的空库
+    let (_dir_b, target) = setup().await;
+    let parsed = parse_export(&json).expect("解析导出");
+    let summary = target.import_export(parsed).await.expect("导入");
+    assert!(summary.vault_created, "不存在的清单按名称新建");
+    assert_eq!(summary.vault_name, "工作");
+    assert_eq!(summary.imported, 1);
+    assert_eq!(summary.skipped, 0);
+    assert_eq!(summary.tags_created, 1);
+    assert_eq!(summary.pomodoros, 1);
+
+    let vaults = target.list_vaults().await.unwrap();
+    let imported_vault = vaults.iter().find(|v| v.name == "工作").expect("清单已建");
+    let tasks = target
+        .list_tasks(TaskFilter {
+            vault_id: Some(imported_vault.id.clone()),
+            status: Some(TaskStatus::Completed),
+            tag_ids: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "要迁移的任务");
+    assert_eq!(tasks[0].priority, Priority::High);
+    assert_eq!(tasks[0].tags.len(), 1);
+    assert_eq!(tasks[0].tags[0].name, "周报");
+    let totals = target
+        .focus_totals(vec![tasks[0].id.clone()])
+        .await
+        .unwrap();
+    assert_eq!(totals.get(&tasks[0].id), Some(&1500));
+
+    // 重复导入：按 id 幂等跳过，不产生副本
+    let again = target
+        .import_export(parse_export(&json).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(again.imported, 0);
+    assert_eq!(again.skipped, 1);
+    let all = target.list_tasks(TaskFilter::default()).await.unwrap();
+    assert_eq!(all.len(), 1);
+}
+
+#[tokio::test]
+async fn import_fills_missing_fields_from_old_and_future_files() {
+    use toktok_core::export::parse_export;
+
+    let (_dir, store) = setup().await;
+
+    // v1：标签是字符串数组、没有颜色/优先级/番茄钟；同时混入未来版本的新字段
+    let old_json = r##"{
+        "app": "ticktick-lite",
+        "format_version": 1,
+        "vault": { "id": "old-vault", "name": "旧清单" },
+        "tasks": [
+            { "id": "old-task", "title": "老任务", "tags": ["旧标签"], "created_at": "2026-01-01T00:00:00+00:00" },
+            { "id": "future-task", "title": "未来任务", "priority": "urgent", "tags": [{"name": "未来标签", "color": "#30A46C", "extra": 1}], "future_field": true }
+        ],
+        "future_top": 42
+    }"##;
+    let summary = store
+        .import_export(parse_export(old_json).unwrap())
+        .await
+        .expect("旧/未来格式都该能导入");
+    assert_eq!(summary.imported, 2);
+    assert_eq!(summary.skipped, 0);
+
+    let tasks = store.list_tasks(TaskFilter::default()).await.unwrap();
+    assert_eq!(tasks.len(), 2);
+    let old = tasks.iter().find(|t| t.title == "老任务").unwrap();
+    assert!(old.is_completed(), "导出任务按已完成导入");
+    assert_eq!(old.priority, Priority::None, "未知/缺失优先级回落无");
+    assert_eq!(old.tags[0].name, "旧标签");
+    assert!(old.tags[0].color.is_some(), "缺颜色的标签按名字派生");
+
+    let future = tasks.iter().find(|t| t.title == "未来任务").unwrap();
+    assert_eq!(future.priority, Priority::None, "未知优先级不导致失败");
+    assert_eq!(future.tags[0].name, "未来标签");
+    assert_eq!(future.tags[0].color.as_deref(), Some("#30A46C"));
+}
+
+#[tokio::test]
+async fn snapshot_includes_tags_without_tasks() {
+    let (_dir, store) = setup().await;
+    // BUG-0011 的数据层前提：没有任何任务关联的标签也必须出现在快照里
+    store.create_tag("孤立标签".into(), None).await.unwrap();
+    let snapshot = store
+        .load_snapshot(TaskFilter::default())
+        .await
+        .expect("取快照");
+    assert!(
+        snapshot.tags.iter().any(|t| t.name == "孤立标签"),
+        "未关联任务的标签不能被 list_tags 过滤掉"
+    );
+}
+
+#[tokio::test]
+async fn window_position_round_trips_without_touching_settings() {
+    let (_dir, store) = setup().await;
+    assert_eq!(store.load_window_pos().await.unwrap(), None);
+
+    let wanted = AppSettings {
+        opacity: 80,
+        ..AppSettings::default()
+    };
+    store.save_settings(wanted).await.unwrap();
+    store.save_window_pos(-1280, 360).await.unwrap();
+    assert_eq!(store.load_window_pos().await.unwrap(), Some((-1280, 360)));
+    assert_eq!(
+        store.load_settings().await.unwrap(),
+        wanted,
+        "保存窗口位置不应覆盖其他设置"
+    );
+
+    store.save_window_pos(100, 200).await.unwrap();
+    assert_eq!(store.load_window_pos().await.unwrap(), Some((100, 200)));
 }

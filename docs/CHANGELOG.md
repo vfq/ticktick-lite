@@ -2,6 +2,38 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## v0.3.0 — 2026-12-24
+
+### 新增
+
+- **JSON 导入**：主窗工具条「导出 JSON」旁新增「导入 JSON」。读取端按跨版本兼容规则解析：
+  旧版本缺的字段自动补默认值、遇到未知字段与未来版本号直接忽略、v1 字符串标签与
+  v2+ 带色标签都接受、未知优先级回落「无」；导入按任务 id 幂等，重复导入不会产生副本，
+  清单按名匹配、标签按名复用，完成后 toast 汇报导入 / 跳过数量
+  （[REQ-0010](requirements/REQ-0010-json-import-export-compat.md)）
+- **窗口透明度**：设置 → 常规 → 窗口新增「窗口透明度」滑杆（50%–100%），
+  主窗实时透出桌面并记住设置；100% 时保持完全不透明与亚像素文字渲染
+  （[REQ-0011](requirements/REQ-0011-window-opacity.md)）
+- **窗口位置记忆**：拖动 / 缩放后自动记住主窗位置，关闭再打开回到原位；
+  启动时校验位置仍落在某块可见显示器内，否则回落居中
+  （[REQ-0012](requirements/REQ-0012-window-position-persistence.md)）
+- **首页标签直接删除**：快速添加选择行里的标签变为「名称 ×」，点名称仍是选中 / 取消，
+  点 × 直接删除该标签（只切断关联，任务保留），筛选与选中状态一并清理
+  （[REQ-0013](requirements/REQ-0013-home-tag-delete.md)）
+
+### 修复
+
+- **设置窗新建的孤立标签首页选不到**：设置窗新建 / 改色 / 删除标签后没有广播设置变更，
+  主窗标签清单不刷新，导致没有任何任务关联的标签在选择行里看不到
+  （[BUG-0011](bugs/BUG-0011-unlinked-tag-missing-in-quick-picker.md)）
+- **长标签名把界面撑出视口**：任务行、筛选条、编辑器与首页选择行的标签 chip 增加最大宽度、
+  可收缩与文本省略，不再超出视口宽度
+  （[BUG-0012](bugs/BUG-0012-tag-chip-overflows-viewport.md)）
+- **窗口位置记忆不再每次重启上移 4px**：创建主窗后按实测客户区原点平移校正，
+  反复重启位置保持稳定（[BUG-0013](bugs/BUG-0013-window-position-drifts-upward.md)）
+- **点「导入 / 导出 JSON」不再刷屏 `RefCell already borrowed`**：文件对话框改在后台线程弹出，
+  不再重入 gpui 事件循环（[BUG-0014](bugs/BUG-0014-file-dialog-refcell-reentrancy.md)）
+
 ## v0.2.2 — 2026-12-03
 
 ### 变更

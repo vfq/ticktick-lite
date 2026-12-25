@@ -22,7 +22,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tag::Tag as TagChip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use toktok_core::export::to_json;
+use toktok_core::export::{parse_export, to_json};
 use toktok_core::model::{Priority, TaskStatus, now_ts};
 use toktok_core::{Tag, Task as CoreTask, Vault};
 use toktok_store::{NewTask, Store, TaskEdit, TaskFilter};
@@ -74,6 +74,14 @@ pub struct RootView {
     pub(crate) task_scroll: VirtualListScrollHandle,
     pub(crate) toast: Option<(String, ToastKind)>,
     _toast_task: Option<Task<()>>,
+    /// 当前窗口是否处于「透明背景」模式（= 透明度 < 100）
+    translucent: bool,
+    /// 已经写到 gpui-base `Root` 表面上的透明度（u32::MAX = 尚未写，首帧补上）
+    applied_opacity: u32,
+    /// 窗口最后位置（逻辑像素，左上角）。由 bounds 观察者更新，退出时同步落库
+    window_pos: (i32, i32),
+    /// 拖动窗口时的防抖落库任务：位置稳定 400ms 后写一次
+    _bounds_save: Option<Task<()>>,
     #[cfg(feature = "pomodoro")]
     pub(crate) pomodoro: Entity<PomodoroPanel>,
     _subs: Vec<Subscription>,
@@ -106,13 +114,38 @@ impl RootView {
                 let s = this.settings.read(cx).get();
                 tx::apply(s.theme, Some(&mut *window), cx);
                 platform::set_topmost(window, s.topmost);
+                // 透明度变化才动 DWM 合成属性，避免其他设置改动引起无谓闪烁
+                if (s.opacity < 100) != this.translucent {
+                    this.translucent = platform::set_window_translucency(window, s.opacity);
+                }
                 this.sync_pomodoro_config(cx);
                 this.reload(cx);
             },
         ));
 
-        let initial_topmost = settings.read(cx).get().topmost;
-        let initial_theme = settings.read(cx).get().theme;
+        let initial = settings.read(cx).get();
+        let initial_topmost = initial.topmost;
+        let initial_theme = initial.theme;
+        let initial_opacity = initial.opacity;
+
+        // 窗口位置持久化（REQ-0012）：拖动 / 缩放后防抖写库，退出前再补写一次
+        let origin = window.bounds().origin;
+        let initial_pos = (
+            origin.x.as_f32().round() as i32,
+            origin.y.as_f32().round() as i32,
+        );
+        subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.on_window_bounds_changed(window, cx);
+        }));
+        subs.push(cx.on_app_quit(|this, _cx| {
+            let store = this.store.clone();
+            let (x, y) = this.window_pos;
+            async move {
+                if let Err(e) = store.save_window_pos(x, y).await {
+                    log::warn!("退出时保存窗口位置失败: {e}");
+                }
+            }
+        }));
 
         #[cfg(feature = "pomodoro")]
         let pomodoro = {
@@ -158,6 +191,10 @@ impl RootView {
             task_scroll: VirtualListScrollHandle::new(),
             toast: None,
             _toast_task: None,
+            translucent: false,
+            applied_opacity: u32::MAX,
+            window_pos: initial_pos,
+            _bounds_save: None,
             #[cfg(feature = "pomodoro")]
             pomodoro,
             _subs: subs,
@@ -165,9 +202,57 @@ impl RootView {
         // 启动时把数据库里的偏好真正应用到窗口上
         tx::apply(initial_theme, Some(window), cx);
         platform::set_topmost(window, initial_topmost);
+        // 透明度（REQ-0011）：透明背景 + 根元素 opacity 一起生效
+        view.translucent = platform::set_window_translucency(window, initial_opacity);
         view.sync_pomodoro_config(cx);
         view.reload(cx);
         view
+    }
+
+    /// 把整窗透明度写到 gpui-base `Root` 的表面样式上（REQ-0011）。
+    ///
+    /// 组件库的 `RootPlugin::style` 会在业务视图外面再铺一层主题底色，
+    /// 只给业务根元素加 `.opacity()` 的话那层底仍是 100% 不透明——实测窗口
+    /// 依旧白底（在纯黑桌面背景上 50% 红色仍叠出 (255,128,128)）。
+    /// 因此透明度要写在包住底色和整个视图的 `Root` 上，才是真正的「整窗」。
+    /// 100% 时清掉 opacity（None），保留亚像素文字渲染。
+    fn apply_root_opacity(window: &mut Window, cx: &mut App, opacity: u32) {
+        gpui_kit::base::Root::update(window, cx, |root, _window, cx| {
+            use gpui_kit::Styled as _;
+            let target = (opacity < 100).then(|| opacity as f32 / 100.0);
+            let style = root.style();
+            // Root 底色置全透明：主题底由本视图自己铺（tx::BG），否则两层底叠加
+            // 后 50% 变 75%（实测黑底上 128 灰变成 191 灰）
+            style.background = Some(gpui_kit::Hsla::default().into());
+            style.opacity = target;
+            cx.notify();
+        });
+    }
+
+    /// 窗口边界变化：记下新位置并防抖落库。
+    ///
+    /// 只在窗口可见时记录——创建期与隐藏到托盘时读到的边界不是用户拖动结果，
+    /// 写回数据库会让下次启动落在错误位置。
+    fn on_window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !platform::is_window_visible(window) {
+            return;
+        }
+        let origin = window.bounds().origin;
+        let x = origin.x.as_f32().round() as i32;
+        let y = origin.y.as_f32().round() as i32;
+        if (x, y) == self.window_pos {
+            return;
+        }
+        self.window_pos = (x, y);
+        let store = self.store.clone();
+        self._bounds_save = Some(cx.spawn(async move |_this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            if let Err(e) = store.save_window_pos(x, y).await {
+                log::warn!("保存窗口位置失败: {e}");
+            }
+        }));
     }
 
     /// 把设置里的番茄钟参数推给插件（插件自己不做持久化读取以外的判断）。
@@ -229,6 +314,20 @@ impl RootView {
     /// 不"只是隐藏"设置窗：托盘只有"显示窗口"一个入口，隐藏后没法再把它叫回来，
     /// 会留下一个永远看不见的窗口。关闭是唯一确定的状态（REQ-0002 AC-7）。
     pub(crate) fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 收起前把当前位置落库，避免隐藏后进程被杀导致位置没存上
+        let origin = window.bounds().origin;
+        let pos = (
+            origin.x.as_f32().round() as i32,
+            origin.y.as_f32().round() as i32,
+        );
+        self.window_pos = pos;
+        let store = self.store.clone();
+        cx.spawn(async move |_this, _cx| {
+            if let Err(e) = store.save_window_pos(pos.0, pos.1).await {
+                log::warn!("隐藏前保存窗口位置失败: {e}");
+            }
+        })
+        .detach();
         if let Some(handle) = self.settings_window.take() {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
         }
@@ -535,8 +634,18 @@ impl RootView {
         );
     }
 
-    /// 选保存位置（阻塞的文件对话框，必须在 UI 线程）→ 后台导出 → toast 报结果。
-    pub(crate) fn export_vault(&mut self, vault_id: String, cx: &mut Context<Self>) {
+    /// 选保存位置 → 后台导出 → toast 报结果。
+    ///
+    /// rfd 的同步对话框会在调用线程里自建消息循环；若在 gpui 的更新/渲染回调
+    /// 里直接调用，消息循环会重入 gpui 窗口过程，撞上窗口的 `RefCell` 可变借用
+    /// 刷屏 `RefCell already borrowed`（BUG-0014）。所以对话框在 gpui 后台线程
+    /// 上弹，UI 线程照常泵事件；父窗口句柄用 [`platform::dialog_parent`] 带过去。
+    pub(crate) fn export_vault(
+        &mut self,
+        vault_id: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let vault_name = self
             .vaults
             .iter()
@@ -544,26 +653,79 @@ impl RootView {
             .map(|v| v.name.clone())
             .unwrap_or_else(|| "export".to_string());
         let default_name = format!("toktok-{vault_name}-已完成.json");
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("导出已完成任务为 JSON")
-            .set_file_name(&default_name)
-            .add_filter("JSON", &["json"])
-            .save_file()
-        else {
-            return;
-        };
-        let shown = path.display().to_string();
+        let parent = platform::dialog_parent(window);
+        let dialog = cx.background_spawn(async move {
+            let mut d = rfd::FileDialog::new()
+                .set_title("导出已完成任务为 JSON")
+                .set_file_name(&default_name)
+                .add_filter("JSON", &["json"]);
+            if let Some(parent) = parent.as_ref() {
+                d = d.set_parent(parent);
+            }
+            d.save_file()
+        });
         self.submit(
             cx,
             move |store| async move {
+                let Some(path) = dialog.await else {
+                    return Ok(None);
+                };
+                let shown = path.display().to_string();
                 let file = store.export_vault(vault_id).await?;
                 let json = to_json(&file)?;
                 std::fs::write(&path, json)?;
-                Ok(shown)
+                Ok(Some(shown))
             },
             |this, result, cx| match result {
-                Ok(path) => this.show_toast(format!("已导出到 {path}"), ToastKind::Info, cx),
+                Ok(Some(path)) => this.show_toast(format!("已导出到 {path}"), ToastKind::Info, cx),
+                Ok(None) => {}
                 Err(e) => this.show_toast(format!("导出失败: {e}"), ToastKind::Error, cx),
+            },
+        );
+    }
+
+    /// 选文件（后台线程弹对话框，见 [`Self::export_vault`] 的说明）→ 后台解析
+    /// 并导入 → toast + 刷新。
+    ///
+    /// 解析容忍旧版本与未知字段（[`parse_export`]），导入按任务 id 幂等。
+    pub(crate) fn import_json(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let parent = platform::dialog_parent(window);
+        let dialog = cx.background_spawn(async move {
+            let mut d = rfd::FileDialog::new()
+                .set_title("导入 JSON")
+                .add_filter("JSON", &["json"]);
+            if let Some(parent) = parent.as_ref() {
+                d = d.set_parent(parent);
+            }
+            d.pick_file()
+        });
+        self.submit(
+            cx,
+            move |store| async move {
+                let Some(path) = dialog.await else {
+                    return Ok(None);
+                };
+                let shown = path.display().to_string();
+                let text = std::fs::read_to_string(&path)?;
+                let file = parse_export(&text)?;
+                let summary = store.import_export(file).await?;
+                Ok(Some((summary, shown)))
+            },
+            |this, result, cx| match result {
+                Ok(Some((summary, path))) => {
+                    let msg = if summary.skipped > 0 {
+                        format!(
+                            "已从 {path} 导入 {} 项任务（跳过 {} 项已存在）",
+                            summary.imported, summary.skipped
+                        )
+                    } else {
+                        format!("已从 {path} 导入 {} 项任务", summary.imported)
+                    };
+                    this.show_toast(msg, ToastKind::Info, cx);
+                    this.reload(cx);
+                }
+                Ok(None) => {}
+                Err(e) => this.show_toast(format!("导入失败: {e}"), ToastKind::Error, cx),
             },
         );
     }
@@ -600,6 +762,36 @@ impl RootView {
                     this.show_toast(format!("删除失败: {e}"), ToastKind::Error, cx);
                 }
                 this.reload(cx);
+            },
+        );
+    }
+
+    /// 首页标签 chip 上的 `×`：直接删除标签（只切断关联，任务保留）。
+    ///
+    /// 同时清掉筛选与快速添加里的已选状态，并广播一次让设置窗口的标签列表同步。
+    pub(crate) fn delete_tag_now(
+        &mut self,
+        tag_id: String,
+        tag_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter_tags.retain(|id| id != &tag_id);
+        self.quick_tags.retain(|name| name != &tag_name);
+        let shown = tag_name.clone();
+        self.submit(
+            cx,
+            move |store| async move { store.delete_tag(tag_id).await },
+            move |this, result, cx| match result {
+                Ok(()) => {
+                    this.show_toast(format!("已删除标签「{shown}」"), ToastKind::Info, cx);
+                    // 订阅方（本窗 reload、设置窗标签列表）一起刷新
+                    this.settings
+                        .update(cx, |store, cx| store.notify_changed(cx));
+                }
+                Err(e) => {
+                    this.show_toast(format!("删除标签失败: {e}"), ToastKind::Error, cx);
+                    this.reload(cx);
+                }
             },
         );
     }
@@ -663,6 +855,7 @@ impl RootView {
             .flex_wrap()
             .items_center()
             .gap_1()
+            .w_full()
             .min_w_0()
             .child(group_label("清单"));
 
@@ -701,7 +894,6 @@ impl RootView {
         }
 
         for tag in &self.all_tags {
-            let name = tag.name.clone();
             let picked = self.quick_tags.iter().any(|n| n == &tag.name);
             // 未选中用中性灰：这里不承载标签色，选中才亮起来（与编辑器一致）
             let (bg, fg, border) = if picked {
@@ -709,27 +901,54 @@ impl RootView {
             } else {
                 tx::tag_chip_colors(tx::TEXT_MUTED)
             };
+            let name_for_toggle = tag.name.clone();
+            let id_for_delete = tag.id.clone();
+            let name_for_delete = tag.name.clone();
+            // 标签 pill = 名称 span（点选/取消）+ × span（直接删除，REQ-0013）。
+            // 两个 span 各自挂 on_click 而不是挂在 Tag 上：gpui 的点击会向祖先冒泡，
+            // 且 stop_propagation 拦不住（BUG-0008），拆成兄弟热区最省事。
             row = row.child(
-                div()
-                    .id(SharedString::from(format!("quick-tag-{}", tag.id)))
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        match this.quick_tags.iter().position(|n| n == &name) {
-                            Some(pos) => {
-                                this.quick_tags.remove(pos);
-                            }
-                            None => this.quick_tags.push(name.clone()),
-                        }
-                        this.quick_add
-                            .update(cx, |state, cx| state.focus(window, cx));
-                        cx.notify();
-                    }))
+                TagChip::custom(bg, fg, border)
+                    .rounded_full()
+                    .xsmall()
+                    .min_w_0()
+                    .max_w(px(150.0))
+                    .flex_shrink_1()
                     .child(
-                        TagChip::custom(bg, fg, border)
-                            .rounded_full()
-                            .xsmall()
+                        div()
+                            .id(SharedString::from(format!("quick-tag-{}", tag.id)))
+                            .min_w_0()
+                            .truncate()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                match this.quick_tags.iter().position(|n| n == &name_for_toggle) {
+                                    Some(pos) => {
+                                        this.quick_tags.remove(pos);
+                                    }
+                                    None => this.quick_tags.push(name_for_toggle.clone()),
+                                }
+                                this.quick_add
+                                    .update(cx, |state, cx| state.focus(window, cx));
+                                cx.notify();
+                            }))
                             .child(tag.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("quick-tag-del-{}", tag.id)))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .pl_1()
+                            .text_color(tx::rgba(tx::TEXT_FAINT))
+                            .hover(|s| s.text_color(tx::rgba(tx::DANGER)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delete_tag_now(
+                                    id_for_delete.clone(),
+                                    name_for_delete.clone(),
+                                    cx,
+                                );
+                            }))
+                            .child("×"),
                     ),
             );
         }
@@ -796,6 +1015,18 @@ impl RootView {
                     )
                     .child(
                         div()
+                            .id("open-import")
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(tx::rgba(tx::ACCENT))
+                            .hover(|s| s.text_color(tx::rgba(tx::ACCENT_HOVER)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.import_json(window, cx);
+                            }))
+                            .child("导入 JSON"),
+                    )
+                    .child(
+                        div()
                             .id("open-export")
                             .cursor_pointer()
                             .text_xs()
@@ -840,7 +1071,9 @@ impl RootView {
             row = row.child(
                 div()
                     .id(SharedString::from(format!("filter-{id}")))
-                    .flex_shrink_0()
+                    .min_w_0()
+                    .max_w(px(180.0))
+                    .flex_shrink_1()
                     .cursor_pointer()
                     .px_2()
                     .py_1()
@@ -853,7 +1086,7 @@ impl RootView {
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.toggle_filter_tag(tid.clone(), cx)),
                     )
-                    .child(format!("{name} ✕")),
+                    .child(div().truncate().child(format!("{name} ✕"))),
             );
         }
         row.child(
@@ -874,6 +1107,14 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 整窗透明度（REQ-0011）：根元素的 opacity 向下乘到所有图元，
+        // 配合透明背景交换链即可透出桌面；% 为 100 时不叠 opacity，保持亚像素文字渲染
+        let opacity = self.settings.read(cx).get().opacity;
+        if self.applied_opacity != opacity {
+            Self::apply_root_opacity(window, cx, opacity);
+            self.applied_opacity = opacity;
+        }
+
         // 清单切换栏在上，任务区在下（小窗宽度有限，不用侧栏）
         let body = div()
             .flex()

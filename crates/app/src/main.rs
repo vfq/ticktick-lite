@@ -50,20 +50,27 @@ fn main() {
         log::error!("读取设置失败，使用默认值: {e}");
         AppSettings::default()
     });
+    // 主窗最后位置（REQ-0012）：缺键 / 非法 / 不在任何显示器内都由 main_window_bounds 处理
+    let saved_pos = store.block_on(store.load_window_pos()).unwrap_or_else(|e| {
+        log::warn!("读取窗口位置失败，回落居中: {e}");
+        None
+    });
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.run(move |cx| {
         gpui_kit::init(cx);
 
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(theme_ext::WINDOW_W), px(theme_ext::WINDOW_H)),
-                cx,
-            ))),
+            window_bounds: Some(main_window_bounds(saved_pos, cx)),
             // 无边框小窗，标题栏自绘
             titlebar: None,
             window_min_size: Some(size(px(340.0), px(480.0))),
+            // 透明度 < 100 时窗口从创建起就用透明背景（REQ-0011）
+            window_background: if initial_settings.opacity < 100 {
+                WindowBackgroundAppearance::Transparent
+            } else {
+                WindowBackgroundAppearance::Opaque
+            },
             ..Default::default()
         };
 
@@ -85,11 +92,48 @@ fn main() {
         //
         // 顺带应用主题：`System` 要读窗口的 appearance，只能在窗口建好之后。
         let theme = initial_settings.theme;
+        let mut restore = None;
         let _ = window_handle.update(cx, |_, window, cx| {
             theme_ext::apply(theme, Some(window), cx);
             platform::show_window(window);
+            restore = platform::hwnd_of(window).map(|hwnd| (hwnd, window.scale_factor()));
         });
+        // gpui-pre 按 WindowBounds 复原时纵向偏移算错（上 0 下 8 被均分成 4/4），
+        // 窗口建好后按实测客户区原点校正一次，见 platform::move_client_origin_to。
+        // 必须放到前台任务里执行：当前仍在 App 的 RefCell 借用期内，SetWindowPos
+        // 会同步派发 WM_MOVE，gpui 的移动回调重入 App 借用报 RefCell already borrowed。
+        if let (Some((x, y)), Some((hwnd, scale))) = (saved_pos, restore) {
+            cx.spawn(async move |_cx| {
+                platform::move_client_origin_to(hwnd, scale, x, y);
+            })
+            .detach();
+        }
 
         tray::spawn_tray(cx, window_handle);
     });
+}
+
+/// 主窗启动边界：有保存的位置且窗口至少有 80×40 落在某块显示器的可见区域内
+/// 就照用，否则（首次启动 / 换了显示器 / 分辨率变小）居中。
+fn main_window_bounds(saved: Option<(i32, i32)>, cx: &App) -> WindowBounds {
+    let w = theme_ext::WINDOW_W;
+    let h = theme_ext::WINDOW_H;
+    if let Some((x, y)) = saved {
+        let (fx, fy) = (x as f32, y as f32);
+        let visible = cx.displays().iter().any(|display| {
+            let b = display.visible_bounds();
+            let dx = b.origin.x.as_f32();
+            let dy = b.origin.y.as_f32();
+            let dw = b.size.width.as_f32();
+            let dh = b.size.height.as_f32();
+            let overlap_x = (fx + w).min(dx + dw) - fx.max(dx);
+            let overlap_y = (fy + h).min(dy + dh) - fy.max(dy);
+            overlap_x >= 80.0 && overlap_y >= 40.0
+        });
+        if visible {
+            return WindowBounds::Windowed(Bounds::new(point(px(fx), px(fy)), size(px(w), px(h))));
+        }
+        log::warn!("保存的窗口位置 ({x}, {y}) 不在任何可见显示器内，回落居中");
+    }
+    WindowBounds::centered(size(px(w), px(h)), cx)
 }

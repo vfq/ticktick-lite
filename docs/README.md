@@ -1,6 +1,6 @@
 # Toktok
 
-Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清单、标签四层（选择 / 管理 / 筛选 / 导出带色）、优先级色标、JSON 导出、番茄钟浮层、独立设置窗口、系统托盘。
+Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清单、标签四层（选择 / 管理 / 筛选 / 导出带色）、优先级色标、JSON 导入导出（跨版本兼容）、窗口透明度与位置记忆、番茄钟浮层、独立设置窗口、系统托盘。
 
 **本目录是全项目唯一存放文档的地方**——仓库根目录不含任何 `.md` / `.html`（见 [ADR-0006](adr/ADR-0006-docs-only-in-docs.md)）。
 
@@ -29,6 +29,10 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [REQ-0007](requirements/REQ-0007-row-priority-dot-removal.md) | 需求 | 任务行去掉冗余的优先级圆点 | done | `app/view/task_list.rs` |
 | [REQ-0008](requirements/REQ-0008-quick-add-picker.md) | 需求 | 快速添加时可选清单与标签（常驻选择行） | done | `app/view/mod.rs` |
 | [REQ-0009](requirements/REQ-0009-close-quits-app.md) | 需求 | 关闭按钮即退出 + 单实例 | done | `app/src/{main,single_instance}.rs`、`app/view/titlebar.rs` |
+| [REQ-0010](requirements/REQ-0010-json-import-export-compat.md) | 需求 | JSON 导入导出前后兼容（旧文件补默认值、未知字段忽略） | done | `core/export.rs`、`store/src/repo.rs`、`app/view/mod.rs` |
+| [REQ-0011](requirements/REQ-0011-window-opacity.md) | 需求 | 主窗整体透明度，设置界面可调 | done | `core/settings.rs`、`app/src/platform.rs`、`app/view/{mod,settings_window}.rs` |
+| [REQ-0012](requirements/REQ-0012-window-position-persistence.md) | 需求 | 记忆主窗最后位置，重启后回到原位 | done | `core/settings.rs`、`store/src/{repo,lib}.rs`、`app/src/{main,view/mod}.rs` |
+| [REQ-0013](requirements/REQ-0013-home-tag-delete.md) | 需求 | 首页标签 pill 带 × 直接删除 | done | `app/view/mod.rs` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |
 | [BUG-0003](bugs/BUG-0003-main-window-not-shown.md) | 缺陷 | release 启动后主窗口不显示 | fixed | `app/src/main.rs` |
@@ -39,6 +43,10 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [BUG-0008](bugs/BUG-0008-row-click-opens-editor.md) | 缺陷 | 点勾选框连带弹出编辑框 | fixed | `app/view/task_list.rs` |
 | [BUG-0009](bugs/BUG-0009-console-window-in-release.md) | 缺陷 | release 版启动先弹控制台黑框 | fixed | `app/src/main.rs` |
 | [BUG-0010](bugs/BUG-0010-multiple-instances-tray-icons.md) | 缺陷 | 重复启动产生多进程多托盘图标，观感「关不掉」 | fixed | `app/src/main.rs`、`app/view/titlebar.rs` |
+| [BUG-0011](bugs/BUG-0011-unlinked-tag-missing-in-quick-picker.md) | 缺陷 | 新建但未关联任务的标签，首页快速添加选不到 | fixed | `app/view/settings_window.rs`、`store/tests/store_flow.rs` |
+| [BUG-0012](bugs/BUG-0012-tag-chip-overflows-viewport.md) | 缺陷 | 标签 chip 过长时超出视口宽度 | fixed | `app/view/{mod,task_list,dialogs,settings_window}.rs` |
+| [BUG-0013](bugs/BUG-0013-window-position-drifts-upward.md) | 缺陷 | 窗口位置记忆后每次重启向上漂移 4px | fixed | `app/src/{main,platform}.rs` |
+| [BUG-0014](bugs/BUG-0014-file-dialog-refcell-reentrancy.md) | 缺陷 | 点击导入/导出 JSON 后日志被 RefCell already borrowed 刷屏 | fixed | `app/src/platform.rs`、`app/view/{mod,dialogs}.rs` |
 | [ADR-0001](adr/ADR-0001-rust-2024.md) | 决策 | 迁移到 Rust 2024 edition | accepted | `Cargo.toml`、`rust-toolchain.toml` |
 | [ADR-0002](adr/ADR-0002-ci-self-hosted-qc.md) | 决策 | CI 使用自建 runner `qc`，本机只做格式校验 | accepted | `.github/workflows/`、`AGENTS.md` |
 | [ADR-0003](adr/ADR-0003-settings-storage.md) | 决策 | 设置统一存 `settings` KV 表 + 类型化 `AppSettings` | accepted | `core/settings.rs`、`app/settings_store.rs` |
