@@ -36,6 +36,13 @@ pub(crate) struct Task {
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// 循环规则 JSON（`RepeatRule`），非循环任务为 `NULL`（REQ-0015）
+    pub repeat_rule: Option<String>,
+    /// 循环系列 ID：同系列各期共享，非循环任务为 `NULL`
+    #[index]
+    pub series_id: Option<String>,
+    /// 系列内期次序号（从 1 起，完成或跳过均推进）
+    pub occurrence_index: Option<i64>,
 }
 
 /// 标签。`name` 唯一，重名插入会返回 `UNIQUE constraint failed`，由 repo 映射成用户可读文案。

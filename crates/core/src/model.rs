@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::repeat::RepeatRule;
+
 /// 任务优先级（用颜色标记重要程度）：高=红 / 中=橙 / 低=蓝 / 无=灰
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -201,6 +203,15 @@ pub struct Task {
     /// 关联标签（join 后填充，不直接映射到单一列）
     #[serde(default)]
     pub tags: Vec<Tag>,
+    /// 循环规则（非循环任务为 `None`，REQ-0015）
+    #[serde(default)]
+    pub repeat_rule: Option<RepeatRule>,
+    /// 循环系列 ID（同系列各期共享；非循环任务为 `None`）
+    #[serde(default)]
+    pub series_id: Option<String>,
+    /// 系列内期次序号（从 1 起，含跳过推进的期次；非循环任务为 `None`）
+    #[serde(default)]
+    pub occurrence_index: Option<i64>,
 }
 
 impl Task {

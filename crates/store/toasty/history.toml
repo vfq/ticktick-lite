@@ -4,3 +4,8 @@ version = 1
 id = 3644891012651503043
 name = "0000_init.sql"
 snapshot_name = "0000_snapshot.toml"
+
+[[migrations]]
+id = 3927375144759138170
+name = "0001_add_task_recurrence.sql"
+snapshot_name = "0001_snapshot.toml"

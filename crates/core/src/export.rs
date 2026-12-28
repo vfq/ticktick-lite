@@ -138,6 +138,10 @@ pub struct ExportTask {
     pub pomodoros: Vec<ExportPomodoro>,
     #[serde(default)]
     pub total_focus_secs: i64,
+    /// 循环规则快照（v0.4.0 新增，REQ-0015）。`format_version` 仍为 3：
+    /// 旧版读取忽略未知字段，新版读取旧文件缺省补 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<crate::repeat::RepeatRule>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -301,6 +305,7 @@ pub fn build_export(
             due_at: task.due_at.map(format_ts),
             pomodoros,
             total_focus_secs,
+            repeat: task.repeat_rule.clone(),
         });
     }
 
@@ -428,13 +433,12 @@ mod tests {
         assert_eq!(parse_priority(""), Priority::None);
     }
 
-    #[test]
-    fn roundtrip_keeps_structure() {
+    fn sample_export() -> ExportFile {
         let tags = vec![ExportTag {
             name: "标签".into(),
             color: "#2563EB".into(),
         }];
-        let file = ExportFile {
+        ExportFile {
             app: "toktok".into(),
             format_version: EXPORT_FORMAT_VERSION,
             exported_at: "2026-01-01T00:00:00+00:00".into(),
@@ -444,6 +448,7 @@ mod tests {
             },
             task_count: 1,
             tasks: vec![ExportTask {
+                repeat: None,
                 id: "t".into(),
                 title: "任务".into(),
                 note: Some("备注".into()),
@@ -460,7 +465,12 @@ mod tests {
                 }],
                 total_focus_secs: 1500,
             }],
-        };
+        }
+    }
+
+    #[test]
+    fn roundtrip_keeps_structure() {
+        let file = sample_export();
         let json = to_json(&file).unwrap();
         let back = parse_export(&json).unwrap();
         assert_eq!(back.format_version, EXPORT_FORMAT_VERSION);
@@ -468,5 +478,32 @@ mod tests {
         assert_eq!(back.tasks[0].note.as_deref(), Some("备注"));
         assert_eq!(back.tasks[0].tags[0].color, "#2563EB");
         assert!(back.tasks[0].pomodoros[0].finished);
+    }
+
+    #[test]
+    fn repeat_field_round_trips_and_is_omitted_for_non_repeat() {
+        use crate::repeat::{RepeatFreq, RepeatRule};
+        let mut file = sample_export();
+        // 非循环任务：序列化不含 "repeat" 键
+        let plain = to_json(&file).unwrap();
+        assert!(
+            !plain.contains("\"repeat\""),
+            "plain task should omit repeat key"
+        );
+
+        // 循环任务：写入 repeat 后往返解析一致，format_version 仍是 3
+        let rule = RepeatRule::preset(RepeatFreq::Weekly, 1_767_312_000);
+        file.tasks[0].repeat = Some(rule.clone());
+        let json = to_json(&file).unwrap();
+        assert!(json.contains("\"repeat\""));
+        let back = parse_export(&json).unwrap();
+        assert_eq!(back.format_version, EXPORT_FORMAT_VERSION);
+        assert_eq!(back.tasks[0].repeat, Some(rule));
+
+        // 未知新字段继续被忽略（含 repeat 内部未知字段）
+        let with_unknown =
+            json.replace("\"freq\":\"weekly\"", "\"freq\":\"weekly\",\"future_k\":99");
+        let back2 = parse_export(&with_unknown).unwrap();
+        assert!(back2.tasks[0].repeat.is_some());
     }
 }

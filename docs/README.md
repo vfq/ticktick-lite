@@ -34,6 +34,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [REQ-0012](requirements/REQ-0012-window-position-persistence.md) | 需求 | 记忆主窗最后位置，重启后回到原位 | done | `core/settings.rs`、`store/src/{repo,lib}.rs`、`app/src/{main,view/mod}.rs` |
 | [REQ-0013](requirements/REQ-0013-home-tag-delete.md) | 需求 | 首页标签 pill 带 × 直接删除 | done | `app/view/mod.rs` |
 | [REQ-0014](requirements/REQ-0014-docked-secondary-windows.md) | 需求 | 副窗口自动左右横向并排、自由拖动与磁吸吸附（设置 / 编辑 / 确认等全部副窗） | done | `core/src/dock.rs`、`app/src/{platform.rs,view/dock.rs}`、`app/view/{settings_window,dialogs,mod}.rs` |
+| [REQ-0015](requirements/REQ-0015-task-recurrence.md) | 需求 | 任务循环执行能力（参照 TickTick） | implemented | `core/src/{repeat,model,export}.rs`、`store/src/{entity,repo}.rs`、`app/view/{dialogs,task_list,mod}.rs` |
 | [BUG-0001](bugs/BUG-0001-window-not-draggable.md) | 缺陷 | 主窗自绘标题栏无法拖动 | fixed | `app/view/titlebar.rs` |
 | [BUG-0002](bugs/BUG-0002-vault-chip-clipped.md) | 缺陷 | 清单 chip 被压窄、溢出被遮挡 | fixed | `app/view/sidebar.rs` |
 | [BUG-0003](bugs/BUG-0003-main-window-not-shown.md) | 缺陷 | release 启动后主窗口不显示 | fixed | `app/src/main.rs` |
@@ -59,6 +60,7 @@ Rust + gpui 构建的桌面悬浮小窗 Todo 应用（Windows 10/11）：多清�
 | [ADR-0006](adr/ADR-0006-docs-only-in-docs.md) | 决策 | 所有文档一律放 `docs/`，根目录不放 `.md` / `.html` | accepted | 全仓库 |
 | [ADR-0007](adr/ADR-0007-workspace-dependencies.md) | 决策 | 依赖版本与特性统一在根 `Cargo.toml` 管理 | accepted | `Cargo.toml`、各 crate 清单 |
 | [ADR-0008](adr/ADR-0008-layered-store-toasty.md) | 决策 | 显示层 / 读写层分离，读写层用 toasty + 独立 tokio runtime | accepted | `crates/store`、`crates/core` |
+| [ADR-0009](adr/ADR-0009-task-recurrence-model.md) | 决策 | 循环任务数据模型：按需实例推进、`series_id` 与期次防重、仅本次模板快照、次数模式按完成日 | accepted | `core/src/repeat.rs`、`store/src/{entity,repo}.rs`、`app/view/dialogs.rs` |
 
 ## 根级文档（非 REQ/BUG/ADR）
 

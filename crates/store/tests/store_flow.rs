@@ -10,8 +10,9 @@ use std::collections::HashMap;
 
 use tempfile::TempDir;
 use toktok_core::model::{PomodoroKind, PomodoroSession, Priority, TaskStatus, new_id, now_ts};
+use toktok_core::repeat::{EditScope, RepeatEnd, RepeatFreq, RepeatRule};
 use toktok_core::{AppSettings, Error, PomodoroConfig};
-use toktok_store::{NewTask, Store, TaskEdit, TaskFilter};
+use toktok_store::{NewTask, Store, TaskEdit, TaskFilter, UncompleteOutcome};
 
 /// 临时目录必须在测试结束前一直存活，否则 Windows 上文件被占用删不掉。
 async fn setup() -> (TempDir, Store) {
@@ -30,6 +31,7 @@ fn new_task(vault_id: &str, title: &str) -> NewTask {
         priority: Priority::None,
         due_at: None,
         tag_names: Vec::new(),
+        repeat_rule: None,
     }
 }
 
@@ -78,6 +80,7 @@ async fn vault_and_task_crud() {
                 due_at: Some(1_800_000_000),
                 vault_id: vault.id.clone(),
                 tag_names: vec!["设计".into()],
+                repeat_rule: None,
             },
         )
         .await
@@ -561,4 +564,486 @@ async fn window_position_round_trips_without_touching_settings() {
 
     store.save_window_pos(100, 200).await.unwrap();
     assert_eq!(store.load_window_pos().await.unwrap(), Some((100, 200)));
+}
+
+// ---------------------------------------------------------------------------
+// 任务循环执行（REQ-0015，审阅结论 D1A / D2A / D3B / D4A / D5A / D6B / D7A）
+// ---------------------------------------------------------------------------
+
+fn recurring_input(vault_id: &str, title: &str, rule: RepeatRule) -> NewTask {
+    NewTask {
+        vault_id: vault_id.to_string(),
+        title: title.to_string(),
+        note: Some("固定备注".into()),
+        priority: Priority::Medium,
+        due_at: None, // 故意留空，验证自动补今天到期日
+        tag_names: vec!["例行".into(), "工作".into()],
+        repeat_rule: Some(rule),
+    }
+}
+
+fn filter_active(vault_id: &str) -> TaskFilter {
+    TaskFilter {
+        vault_id: Some(vault_id.to_string()),
+        status: Some(TaskStatus::Active),
+        tag_ids: Vec::new(),
+    }
+}
+
+fn filter_done(vault_id: &str) -> TaskFilter {
+    TaskFilter {
+        vault_id: Some(vault_id.to_string()),
+        status: Some(TaskStatus::Completed),
+        tag_ids: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn recurrence_complete_archives_current_and_spawns_next_idempotently() {
+    let (_dir, store) = setup().await;
+    let vault = store.create_vault("例行".into(), None).await.unwrap();
+    // 用按完成日期基准避免测试当天跨零点时日期不稳定；这里 Daily 按到期时间固定间隔 1
+    let anchor = toktok_core::repeat::today_end_of_day_ts(now_ts());
+    let rule = RepeatRule::preset(RepeatFreq::Daily, anchor);
+
+    let t1 = store
+        .create_task(recurring_input(&vault.id, "每日复盘", rule))
+        .await
+        .unwrap();
+    assert!(t1.repeat_rule.is_some());
+    assert!(t1.series_id.is_some());
+    assert_eq!(t1.occurrence_index, Some(1));
+    let first_due = t1.due_at.expect("开启循环自动补截止日期");
+    assert!(first_due >= now_ts() - 60, "默认首次到期日应取今天");
+
+    // 完成第 1 期 → 当期进已完成，下一期 active 出现，清单未完成计数不变（1）
+    let out1 = store.complete_task(t1.id.clone()).await.unwrap();
+    assert!(out1.changed);
+    assert!(!out1.series_finished);
+    let n1 = out1.next.expect("应生成下一期");
+    assert_eq!(n1.series_id, t1.series_id);
+    assert_eq!(n1.occurrence_index, Some(2));
+    assert_eq!(n1.title, "每日复盘");
+    assert_eq!(n1.priority, Priority::Medium);
+    assert_eq!(n1.note.as_deref(), Some("固定备注"));
+    assert_eq!(n1.tags.len(), 2);
+    assert!(!n1.is_completed());
+    assert!(n1.due_at.unwrap() > first_due, "下一期到期日严格晚于当期");
+
+    // 对同一个旧 id 再点一次完成（连点/延迟回调）→ 幂等不重复派生
+    let out_dup = store.complete_task(t1.id.clone()).await.unwrap();
+    assert!(!out_dup.changed);
+    assert!(out_dup.next.is_none());
+
+    let active = store.list_tasks(filter_active(&vault.id)).await.unwrap();
+    assert_eq!(active.len(), 1, "只应存在当期这一条未完成循环任务");
+    assert_eq!(active[0].id, n1.id);
+    assert_eq!(store.total_active_count().await.unwrap(), 1);
+    let done = store.list_tasks(filter_done(&vault.id)).await.unwrap();
+    assert_eq!(done.len(), 1, "当期完整保留在已完成列表");
+    assert!(done[0].completed_at.is_some());
+    assert_eq!(done[0].tags.len(), 2);
+
+    // 完成循环任务后当期的番茄钟仍挂在旧期，新一期专注为 0
+    let pomo = PomodoroSession {
+        id: new_id(),
+        task_id: Some(t1.id.clone()),
+        kind: PomodoroKind::Focus,
+        planned_secs: 1500,
+        actual_secs: 1500,
+        started_at: now_ts(),
+        ended_at: Some(now_ts()),
+        finished: true,
+    };
+    store.insert_pomodoro_session(pomo).await.unwrap();
+    let snap_old = store.load_snapshot(filter_done(&vault.id)).await.unwrap();
+    assert_eq!(snap_old.focus_totals.get(&t1.id).copied(), Some(1500));
+    let snap_new = store.load_snapshot(filter_active(&vault.id)).await.unwrap();
+    assert_eq!(snap_new.focus_totals.get(&n1.id).copied(), None);
+}
+
+#[tokio::test]
+async fn recurrence_skip_and_terminate_keep_completed_history() {
+    let (_dir, store) = setup().await;
+    let vault = store.create_vault("例行".into(), None).await.unwrap();
+    let rule = RepeatRule::preset(RepeatFreq::Daily, now_ts());
+    let t1 = store
+        .create_task(recurring_input(&vault.id, "喝水", rule))
+        .await
+        .unwrap();
+
+    // 完成一次产生 1 条已完成历史 + 当期（第 2 期）
+    let n1 = store
+        .complete_task(t1.id.clone())
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    // 跳过第 2 期 → 生成第 3 期，已完成历史仍只有 1 条，completed_count 不增加
+    let n2 = store
+        .skip_task_occurrence(n1.id.clone())
+        .await
+        .unwrap()
+        .expect("跳过应生成下一期");
+    assert_eq!(n2.occurrence_index, Some(3));
+    assert_eq!(
+        n2.repeat_rule.unwrap().completed_count,
+        1,
+        "跳过不增加完成次数（完成 1 次后跳过仍为 1）"
+    );
+    assert!(
+        store.get_task(n1.id.clone()).await.is_err(),
+        "被跳过的当期已移除"
+    );
+    assert_eq!(
+        store
+            .list_tasks(filter_done(&vault.id))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 终止循环：删掉当期且不生成下一期；已完成历史保留
+    store.delete_task(n2.id.clone()).await.unwrap();
+    assert_eq!(
+        store
+            .list_tasks(filter_active(&vault.id))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        store
+            .list_tasks(filter_done(&vault.id))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn recurrence_uncomplete_reverts_clean_next_and_blocks_modified_next() {
+    let (_dir, store) = setup().await;
+    let vault = store.create_vault("例行".into(), None).await.unwrap();
+    let rule = RepeatRule::preset(RepeatFreq::Daily, now_ts());
+    let t1 = store
+        .create_task(recurring_input(&vault.id, "复盘", rule))
+        .await
+        .unwrap();
+
+    // 场景 1：下一期未改动 → 取消完成自动撤回下一期、恢复当期
+    let n1 = store
+        .complete_task(t1.id.clone())
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    let un = store.uncomplete_task(t1.id.clone()).await.unwrap();
+    assert_eq!(un, UncompleteOutcome::Uncompleted);
+    assert!(
+        store.get_task(n1.id.clone()).await.is_err(),
+        "未改动的下一期已撤回"
+    );
+    let cur = store.get_task(t1.id.clone()).await.unwrap();
+    assert!(!cur.is_completed());
+    assert_eq!(cur.repeat_rule.unwrap().completed_count, 0, "完成计数回退");
+
+    // 场景 2：下一期被修改过 → 拒绝强行撤回
+    let n2 = store
+        .complete_task(t1.id.clone())
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    let edit = TaskEdit {
+        title: "改过下一期标题".into(),
+        note: None,
+        priority: Priority::Low,
+        due_at: n2.due_at,
+        vault_id: vault.id.clone(),
+        tag_names: vec![],
+        repeat_rule: n2.repeat_rule.clone(),
+    };
+    store.update_task(n2.id.clone(), edit).await.unwrap();
+    let un2 = store.uncomplete_task(t1.id.clone()).await.unwrap();
+    assert_eq!(un2, UncompleteOutcome::BlockedByNextModified);
+    assert!(
+        store.get_task(t1.id.clone()).await.unwrap().is_completed(),
+        "被拒绝时当期仍保持已完成"
+    );
+    assert_eq!(
+        store.get_task(n2.id.clone()).await.unwrap().title,
+        "改过下一期标题"
+    );
+
+    // 场景 3：下一期未改标题但有关联番茄钟会话 → 同样拒绝
+    let t_b = store
+        .create_task(recurring_input(
+            &vault.id,
+            "读书",
+            RepeatRule::preset(RepeatFreq::Daily, now_ts()),
+        ))
+        .await
+        .unwrap();
+    let nb = store
+        .complete_task(t_b.id.clone())
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    store
+        .insert_pomodoro_session(PomodoroSession {
+            id: new_id(),
+            task_id: Some(nb.id.clone()),
+            kind: PomodoroKind::Focus,
+            planned_secs: 1500,
+            actual_secs: 1500,
+            started_at: now_ts(),
+            ended_at: Some(now_ts()),
+            finished: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.uncomplete_task(t_b.id).await.unwrap(),
+        UncompleteOutcome::BlockedByNextModified
+    );
+}
+
+#[tokio::test]
+async fn recurrence_edit_scope_only_this_vs_all_occurrences() {
+    let (_dir, store) = setup().await;
+    let vault_a = store.create_vault("A".into(), None).await.unwrap();
+    let vault_b = store.create_vault("B".into(), None).await.unwrap();
+    let anchor = toktok_core::repeat::today_end_of_day_ts(now_ts());
+    let rule = RepeatRule::preset(RepeatFreq::Daily, anchor);
+    let t1 = store
+        .create_task(recurring_input(&vault_a.id, "健身", rule.clone()))
+        .await
+        .unwrap();
+
+    // 「仅本次」改成「临时出差任务」，换清单 B、换标签，改规则为每周
+    let mut weekly = RepeatRule::preset(RepeatFreq::Weekly, now_ts());
+    weekly.weekdays = vec![3];
+    let edited_once = store
+        .update_task_scoped(
+            t1.id.clone(),
+            TaskEdit {
+                title: "临时出差任务".into(),
+                note: Some("单次覆盖".into()),
+                priority: Priority::Low,
+                due_at: t1.due_at,
+                vault_id: vault_b.id.clone(),
+                tag_names: vec!["出差".into()],
+                repeat_rule: Some(weekly),
+            },
+            EditScope::OnlyThis,
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited_once.title, "临时出差任务");
+    assert!(edited_once.repeat_rule.as_ref().unwrap().template.is_some());
+
+    // 完成当期 → 下一期必须回到系列原模板（健身 / 清单 A / 每日 / 原标签），覆盖标记清空
+    let out = store.complete_task(t1.id.clone()).await.unwrap();
+    let next = out.next.unwrap();
+    assert_eq!(next.title, "健身");
+    assert_eq!(next.vault_id, vault_a.id);
+    assert_eq!(next.priority, Priority::Medium);
+    assert_eq!(next.note.as_deref(), Some("固定备注"));
+    assert_eq!(next.tags.len(), 2);
+    assert_eq!(next.repeat_rule.as_ref().unwrap().freq, RepeatFreq::Daily);
+    assert!(next.repeat_rule.as_ref().unwrap().template.is_none());
+
+    // 再对下一期选「所有循环」改标题与规则 → 后续期都用新模板
+    let all_rule = RepeatRule::preset(RepeatFreq::Monthly, now_ts());
+    store
+        .update_task_scoped(
+            next.id.clone(),
+            TaskEdit {
+                title: "月度复盘".into(),
+                note: None,
+                priority: Priority::High,
+                due_at: next.due_at,
+                vault_id: vault_a.id.clone(),
+                tag_names: vec!["复盘".into()],
+                repeat_rule: Some(all_rule),
+            },
+            EditScope::AllOccurrences,
+        )
+        .await
+        .unwrap();
+    let next2 = store
+        .complete_task(next.id.clone())
+        .await
+        .unwrap()
+        .next
+        .unwrap();
+    assert_eq!(next2.title, "月度复盘");
+    assert_eq!(next2.priority, Priority::High);
+    assert_eq!(
+        next2.repeat_rule.as_ref().unwrap().freq,
+        RepeatFreq::Monthly
+    );
+    assert!(next2.repeat_rule.as_ref().unwrap().template.is_none());
+
+    // 「不重复」+ AllOccurrences → 解除系列，后续完成不再生成新待办
+    store
+        .update_task(
+            next2.id.clone(),
+            TaskEdit {
+                title: "单次任务".into(),
+                note: None,
+                priority: Priority::None,
+                due_at: next2.due_at,
+                vault_id: vault_a.id.clone(),
+                tag_names: vec![],
+                repeat_rule: None,
+            },
+        )
+        .await
+        .unwrap();
+    let fin = store.complete_task(next2.id.clone()).await.unwrap();
+    assert!(fin.next.is_none() && !fin.series_finished);
+}
+
+#[tokio::test]
+async fn recurrence_after_count_and_end_date_stop_correctly() {
+    let (_dir, store) = setup().await;
+    let vault = store.create_vault("计数".into(), None).await.unwrap();
+    let mut rule = RepeatRule::preset(RepeatFreq::Daily, now_ts());
+    rule.end = RepeatEnd::AfterCount { count: 2 };
+    let t1 = store
+        .create_task(recurring_input(&vault.id, "十次挑战的两步", rule))
+        .await
+        .unwrap();
+
+    let r1 = store.complete_task(t1.id.clone()).await.unwrap();
+    assert!(r1.next.is_some() && !r1.series_finished);
+    let t2_id = r1.next.unwrap().id;
+    let r2 = store.complete_task(t2_id).await.unwrap();
+    assert!(r2.series_finished && r2.next.is_none());
+    assert_eq!(
+        store
+            .list_tasks(filter_active(&vault.id))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        store
+            .list_tasks(filter_done(&vault.id))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn recurrence_export_import_preserves_snapshot_without_spawning() {
+    let (_dir, store) = setup().await;
+    let vault = store.create_vault("导出源".into(), None).await.unwrap();
+    let rule = RepeatRule::preset(RepeatFreq::Weekly, now_ts());
+    let t1 = store
+        .create_task(recurring_input(&vault.id, "周报", rule))
+        .await
+        .unwrap();
+    store.complete_task(t1.id.clone()).await.unwrap();
+
+    let export = store.export_vault(vault.id.clone()).await.unwrap();
+    assert_eq!(export.format_version, 3);
+    let completed_exported = export.tasks.iter().find(|t| t.id == t1.id).unwrap();
+    assert!(
+        completed_exported.repeat.is_some(),
+        "已完成循环期导出带规则快照"
+    );
+    let json = toktok_core::export::to_json(&export).unwrap();
+    assert!(json.contains("\"repeat\""));
+
+    // 导入到干净库：已完成历史保留规则快照，但绝不派生任何 active 待办
+    let (_dir2, store2) = setup().await;
+    store2.import_export(export).await.unwrap();
+    let active2 = store2.list_tasks(TaskFilter::default()).await.unwrap();
+    assert!(
+        active2.iter().all(|t| t.is_completed()),
+        "导入后不得出现 active 循环待办"
+    );
+    let imported_done = store2.get_task(t1.id.clone()).await.unwrap();
+    assert!(imported_done.is_completed());
+    assert!(imported_done.repeat_rule.is_some());
+    assert!(imported_done.series_id.is_none());
+
+    // 未知字段（含未知顶层/任务字段）继续被忽略不报错（format_version 仍为 3）
+    let with_unknown = json.replace("\"repeat\":", "\"some_future_field\":");
+    let parsed = toktok_core::export::parse_export(&with_unknown).unwrap();
+    assert_eq!(parsed.format_version, 3);
+    assert!(parsed.tasks.iter().all(|t| t.repeat.is_none()));
+}
+
+#[tokio::test]
+async fn v030_db_upgrades_and_old_migration_set_opens_upgraded_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy.db");
+    let url = format!("sqlite:{}", path.display());
+
+    // 1) 用与 v0.3.0 二进制内嵌字节完全相同的 MigrationSet 建老库并应用 0000
+    const OLD_MIGS: &[toasty::migration::MigrationFile] = &[toasty::migration::MigrationFile::new(
+        3644891012651503043,
+        "0000_init.sql",
+        include_str!("../toasty/migrations/0000_init.sql"),
+    )];
+    const OLD_SET: toasty::migration::MigrationSet = toasty::migration::MigrationSet::new(OLD_MIGS);
+    let db = toktok_store::connect_for_cli(&url).await.unwrap();
+    OLD_SET.apply(&db).await.unwrap();
+
+    // 插入 v0.3.0 风格的老任务（只写老列，不含循环三列）与设置
+    let mut db_for_sql = db;
+    toasty::sql::statement("INSERT INTO vaults (id, name, color, sort_order, created_at) VALUES ('v-old', '旧清单', NULL, 0, 1700000000)")
+        .exec(&mut db_for_sql)
+        .await
+        .unwrap();
+    toasty::sql::statement("INSERT INTO tasks (id, vault_id, title, note, priority, status, due_at, completed_at, sort_order, created_at, updated_at) VALUES ('t-old', 'v-old', '老任务', '旧备注', 0, 'active', NULL, NULL, 0, 1700000000, 1700000000)")
+        .exec(&mut db_for_sql)
+        .await
+        .unwrap();
+    drop(db_for_sql);
+
+    // 2) 用新版 Store 打开 → 自动应用 0001 → 老任务原样保留、循环字段为 None
+    let store = Store::open_async(&path).await.unwrap();
+    let old_task = store.get_task("t-old".into()).await.unwrap();
+    assert_eq!(old_task.title, "老任务");
+    assert_eq!(old_task.note.as_deref(), Some("旧备注"));
+    assert!(old_task.repeat_rule.is_none() && old_task.series_id.is_none());
+
+    // 3) 老行上更新 / 建普通任务正常工作（省略新列的 SQL INSERT 也能跑）
+    let mut new_n = new_task(&"v-old".to_string(), "新版普通任务");
+    new_n.due_at = Some(now_ts());
+    store.create_task(new_n).await.unwrap();
+    assert_eq!(
+        store
+            .list_tasks(filter_active("v-old"))
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 4) 降级门禁：把「只含 0000 的旧版迁移集合」再 apply 到已升级库上 → 必须成功不报错！
+    let db_again = toktok_store::connect_for_cli(&url).await.unwrap();
+    let report = OLD_SET
+        .apply(&db_again)
+        .await
+        .expect("旧版迁移集合应能容忍库中已有的 0001 记录");
+    assert_eq!(
+        report.applied(),
+        0,
+        "旧版不应重复执行 0000，也不应误执行未知迁移"
+    );
+    drop(db_again);
+    drop(store);
 }

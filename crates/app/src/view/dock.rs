@@ -146,10 +146,42 @@ pub fn open_docked<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
     cx: &mut App,
 ) -> anyhow::Result<(AnyWindowHandle, Entity<V>)> {
-    let main_handle = main_window.window_handle();
-    let (main_hwnd, main_rect) = main_client_rect_of(main_window);
+    open_docked_impl(main_window, spec, false, build, cx)
+}
+
+/// 打开一个初始**居中浮在宿主窗口正上方**的副窗口（用于编辑器的临时范围确认窗：
+/// 不遮挡主窗列表、owner 为宿主窗所以始终位于其上；用户仍可自由拖动并保留靠拢磁吸）。
+pub fn open_centered_on_host<V: Render>(
+    host_window: &Window,
+    spec: DockedSpec,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    cx: &mut App,
+) -> anyhow::Result<(AnyWindowHandle, Entity<V>)> {
+    open_docked_impl(host_window, spec, true, build, cx)
+}
+
+fn open_docked_impl<V: Render>(
+    host_window: &Window,
+    spec: DockedSpec,
+    center_on_host: bool,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    cx: &mut App,
+) -> anyhow::Result<(AnyWindowHandle, Entity<V>)> {
+    let main_handle = host_window.window_handle();
+    let (main_hwnd, main_rect) = main_client_rect_of(host_window);
     let visible = visible_rect_for(main_rect, cx);
-    let (pos, side) = dock::initial_dock_pos(main_rect, spec.width, spec.height, visible);
+    let (pos, side_opt) = if center_on_host {
+        let rx = main_rect.x + (main_rect.w - spec.width) / 2.0;
+        let ry = main_rect.y + (main_rect.h - spec.height) / 2.0;
+        let max_x = (visible.right() - spec.width).max(visible.x);
+        let max_y = (visible.bottom() - spec.height).max(visible.y);
+        let x = rx.clamp(visible.x, max_x).round() as i32;
+        let y = ry.clamp(visible.y, max_y).round() as i32;
+        ((x, y), None)
+    } else {
+        let (p, s) = dock::initial_dock_pos(main_rect, spec.width, spec.height, visible);
+        (p, Some(s))
+    };
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -191,7 +223,7 @@ pub fn open_docked<V: Render>(
             let _ = new_handle.update(cx, |_, w, _| platform::set_topmost(w, true));
         }
 
-        attach_docking(new_handle, main_handle, pos, side, cx).detach();
+        attach_docking(new_handle, main_handle, pos, side_opt, cx).detach();
     }
 
     Ok((new_handle, view))
@@ -205,7 +237,7 @@ pub fn attach_docking(
     own_handle: AnyWindowHandle,
     main_handle: AnyWindowHandle,
     initial_pos: (i32, i32),
-    initial_side: DockSide,
+    initial_side: Option<DockSide>,
     cx: &mut App,
 ) -> Task<()> {
     let own_hwnd = own_handle
@@ -214,7 +246,10 @@ pub fn attach_docking(
         .flatten();
 
     cx.spawn(async move |cx| {
-        let mut machine = DockMachine::new(initial_side, initial_pos);
+        let mut machine = match initial_side {
+            Some(side) => DockMachine::new(side, initial_pos),
+            None => DockMachine::new_floating(initial_pos),
+        };
         loop {
             cx.background_executor().timer(POLL_INTERVAL).await;
 

@@ -12,7 +12,9 @@
 mod entity;
 mod repo;
 
-pub use repo::{ImportSummary, NewTask, TagCount, TaskEdit, TaskFilter};
+pub use repo::{
+    CompleteOutcome, ImportSummary, NewTask, TagCount, TaskEdit, TaskFilter, UncompleteOutcome,
+};
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -24,6 +26,7 @@ use tokio::sync::Mutex;
 
 use toktok_core::export::{ExportFile, build_export};
 use toktok_core::model::{PomodoroSession, Tag, Task, TaskStatus, Vault};
+use toktok_core::repeat::EditScope;
 use toktok_core::{AppSettings, Error, Result};
 
 /// 编译期内嵌的迁移集合。生成方式见 `src/bin/migrate.rs`。
@@ -273,6 +276,47 @@ impl Store {
         self.run(move |db| async move {
             let mut db = db.lock().await;
             repo::update_task(&mut db, &id, edit).await
+        })
+        .await
+    }
+
+    /// 按作用范围更新任务（D6B：仅本次 / 后续所有循环）。
+    pub async fn update_task_scoped(
+        &self,
+        id: String,
+        edit: TaskEdit,
+        scope: EditScope,
+    ) -> Result<Task> {
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::update_task_scoped(&mut db, &id, edit, scope).await
+        })
+        .await
+    }
+
+    /// 完成循环任务：归档当期并生成下一期（非循环任务也可用，等价普通完成）。
+    pub async fn complete_task(&self, id: String) -> Result<CompleteOutcome> {
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::complete_task(&mut db, &id).await
+        })
+        .await
+    }
+
+    /// 取消完成（循环任务按 D4A 规则尝试撤回未改动的下一期）。
+    pub async fn uncomplete_task(&self, id: String) -> Result<UncompleteOutcome> {
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::uncomplete_task(&mut db, &id).await
+        })
+        .await
+    }
+
+    /// 跳过本期循环，返回新生成的下一期（若循环因此结束返回 `None`）。
+    pub async fn skip_task_occurrence(&self, id: String) -> Result<Option<Task>> {
+        self.run(move |db| async move {
+            let mut db = db.lock().await;
+            repo::skip_task_occurrence(&mut db, &id).await
         })
         .await
     }

@@ -11,6 +11,7 @@ pub mod error;
 pub mod export;
 pub mod model;
 pub mod plugin;
+pub mod repeat;
 pub mod settings;
 
 pub use error::{Error, Result};

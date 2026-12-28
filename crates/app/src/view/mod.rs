@@ -26,6 +26,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use toktok_core::export::{parse_export, to_json};
 use toktok_core::model::{Priority, TaskStatus, now_ts};
+use toktok_core::repeat::EditScope;
 use toktok_core::{Tag, Task as CoreTask, Vault};
 use toktok_store::{NewTask, Store, TaskEdit, TaskFilter};
 
@@ -375,7 +376,8 @@ impl RootView {
             .update(cx, |panel, cx| panel.toggle_expanded(cx));
     }
 
-    /// 切换任务完成状态。勾选框只需给「变成什么」，库层自会刷新完成时间与列表。
+    /// 切换任务完成状态（REQ-0015）：完成走 `complete_task`（循环任务自动派生下一期），
+    /// 取消完成走 `uncomplete_task`（D4A 尝试撤回未改动的下一期）。非循环任务行为与原来一致。
     pub(crate) fn set_task_status(
         &mut self,
         id: String,
@@ -384,10 +386,63 @@ impl RootView {
     ) {
         self.submit(
             cx,
-            move |store| async move { store.set_task_status(id, status).await },
-            |this, result, cx| {
-                if let Err(e) = result {
+            move |store| async move {
+                match status {
+                    TaskStatus::Completed => {
+                        let out = store.complete_task(id).await?;
+                        Ok((out.series_finished, None))
+                    }
+                    TaskStatus::Active => {
+                        let out = store.uncomplete_task(id).await?;
+                        let blocked = out == toktok_store::UncompleteOutcome::BlockedByNextModified;
+                        Ok((
+                            false,
+                            blocked.then_some(
+                                "下一期已被修改或已有专注记录，无法自动撤回上一期".to_string(),
+                            ),
+                        ))
+                    }
+                }
+            },
+            |this, result, cx| match result {
+                Ok((finished, notice)) => {
+                    if let Some(msg) = notice {
+                        this.show_toast(msg, ToastKind::Info, cx);
+                    } else if finished {
+                        this.show_toast(
+                            "循环任务已完成，不再生成下一期".to_string(),
+                            ToastKind::Info,
+                            cx,
+                        );
+                    }
+                    this.reload(cx);
+                }
+                Err(e) => {
                     this.show_toast(format!("更新状态失败: {e}"), ToastKind::Error, cx);
+                    this.reload(cx);
+                }
+            },
+        );
+    }
+
+    /// 跳过本期循环（D5A：不记完成直接推进下一期）。
+    pub(crate) fn skip_task_now(&mut self, id: String, cx: &mut Context<Self>) {
+        self.submit(
+            cx,
+            move |store| async move { store.skip_task_occurrence(id).await },
+            |this, result, cx| {
+                match result {
+                    Ok(Some(_)) => this.show_toast(
+                        "已跳过本次循环，已推进到下一期".to_string(),
+                        ToastKind::Info,
+                        cx,
+                    ),
+                    Ok(None) => this.show_toast(
+                        "已跳过本期，循环已到达结束条件".to_string(),
+                        ToastKind::Info,
+                        cx,
+                    ),
+                    Err(e) => this.show_toast(format!("跳过失败: {e}"), ToastKind::Error, cx),
                 }
                 this.reload(cx);
             },
@@ -473,6 +528,7 @@ impl RootView {
                         priority: Priority::None,
                         due_at: None,
                         tag_names,
+                        repeat_rule: None,
                     })
                     .await
             },
@@ -624,7 +680,13 @@ impl RootView {
         Self::close_slot(&mut self.confirm_window, cx);
         let owner = cx.entity().downgrade();
         let (topmost, theme) = self.window_prefs(cx);
-        dialogs::confirm_delete_task(window, cx, owner, id, title, topmost, theme);
+        let repeat_desc = self
+            .tasks
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.repeat_rule.as_ref())
+            .map(|r| r.describe());
+        dialogs::confirm_delete_task(window, cx, owner, id, title, repeat_desc, topmost, theme);
     }
 
     pub(crate) fn open_confirm_delete_vault(
@@ -644,14 +706,19 @@ impl RootView {
     // 对话框动作（由表单实体回调）
     // ------------------------------------------------------------------
 
-    /// 保存任务表单。`task_id` 有值即更新，否则新建。
-    pub(crate) fn save_task_form(&mut self, data: TaskFormData, cx: &mut Context<Self>) {
+    /// 保存任务表单（D6B 作用范围 `scope` 仅对更新既有循环任务有意义）。`task_id` 有值即更新，否则新建。
+    pub(crate) fn save_task_form(
+        &mut self,
+        data: TaskFormData,
+        scope: EditScope,
+        cx: &mut Context<Self>,
+    ) {
         self.submit(
             cx,
             move |store| async move {
                 match data.task_id {
                     Some(id) => store
-                        .update_task(
+                        .update_task_scoped(
                             id,
                             TaskEdit {
                                 title: data.title,
@@ -660,7 +727,9 @@ impl RootView {
                                 due_at: data.due_at,
                                 vault_id: data.vault_id,
                                 tag_names: data.tag_names,
+                                repeat_rule: data.repeat_rule,
                             },
+                            scope,
                         )
                         .await
                         .map(|_| ()),
@@ -672,6 +741,7 @@ impl RootView {
                             priority: data.priority,
                             due_at: data.due_at,
                             tag_names: data.tag_names,
+                            repeat_rule: data.repeat_rule,
                         })
                         .await
                         .map(|_| ()),

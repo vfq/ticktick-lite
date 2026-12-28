@@ -56,7 +56,7 @@ fn focus_of(task: &CoreTask, focus_totals: &HashMap<String, i64>) -> i64 {
 }
 
 fn has_meta(task: &CoreTask, focus_secs: i64) -> bool {
-    !task.tags.is_empty() || task.due_at.is_some() || focus_secs > 0
+    !task.tags.is_empty() || task.due_at.is_some() || task.repeat_rule.is_some() || focus_secs > 0
 }
 
 fn row_height(task: Option<&CoreTask>, focus_secs: i64) -> f32 {
@@ -313,12 +313,39 @@ fn render_task_row(
                 .child(format!("+{}", task.tags.len() - MAX_CHIPS)),
         );
     }
-    if let Some(due) = task.due_at {
+    // 调度组（循环 / 到期日期）与用户标签组分开：排在所有用户标签 chip 之后，
+    // 且用额外左边距拉开组间距离（不与标签共用 4px 间距，避免被误读成标签 chip）。
+    let has_tags = !task.tags.is_empty();
+    if task.repeat_rule.is_some() {
+        has = true;
+        let due_text = task
+            .due_at
+            .map(format_due_short)
+            .unwrap_or_else(|| "循环".to_string());
+        let overdue = task.due_at.is_some_and(|d| !done && is_overdue(d));
+        meta = meta.child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.0))
+                .when(has_tags, |d| d.ml_2())
+                .child(div().text_xs().text_color(tx::rgba(tx::ACCENT)).child("↻"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tx::rgba(if overdue { tx::OVERDUE } else { tx::TEXT_FAINT }))
+                        .child(due_text),
+                ),
+        );
+    } else if let Some(due) = task.due_at {
         has = true;
         let overdue = !done && is_overdue(due);
         meta = meta.child(
             div()
                 .flex_shrink_0()
+                .when(has_tags, |d| d.ml_2())
                 .text_xs()
                 .text_color(tx::rgba(if overdue { tx::OVERDUE } else { tx::TEXT_FAINT }))
                 .child(format!("📅 {}", format_due_short(due))),

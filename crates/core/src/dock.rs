@@ -157,6 +157,15 @@ impl DockMachine {
         }
     }
 
+    /// 初始不吸附的浮动窗口（如临时居中确认窗）：用户仍可自由拖动，靠近并排位置时照样磁吸。
+    pub fn new_floating(initial_pos: (i32, i32)) -> Self {
+        Self {
+            docked: None,
+            last_pos: initial_pos,
+            stable: 0,
+        }
+    }
+
     /// 推进一步；若需要把副窗移到新位置，返回 `Some((x, y))`。
     pub fn tick(
         &mut self,

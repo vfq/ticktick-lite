@@ -5,10 +5,15 @@
 
 use std::collections::{HashMap, HashSet};
 
+use toasty::Executor;
 use toktok_core::export::{ExportFile, parse_priority, parse_ts};
 use toktok_core::model::{
     PomodoroKind, PomodoroSession, Priority, Tag, Task, TaskStatus, Vault, new_id, now_ts,
     tag_color_or_default,
+};
+use toktok_core::repeat::{
+    AdvanceKind, EditScope, InstancePayload, NextPlan, RepeatRule, apply_edit_rule, plan_next,
+    today_end_of_day_ts,
 };
 use toktok_core::settings::{parse_window_pos, window_pos_pairs};
 use toktok_core::{Error, Result};
@@ -81,6 +86,9 @@ impl From<entity::Task> for Task {
             created_at: r.created_at,
             updated_at: r.updated_at,
             tags: Vec::new(),
+            repeat_rule: r.repeat_rule.as_deref().and_then(RepeatRule::from_json),
+            series_id: r.series_id,
+            occurrence_index: r.occurrence_index,
         }
     }
 }
@@ -244,6 +252,7 @@ pub struct NewTask {
     pub priority: Priority,
     pub due_at: Option<i64>,
     pub tag_names: Vec<String>,
+    pub repeat_rule: Option<RepeatRule>,
 }
 
 /// 查询条件。`tag_ids` 之间是 **OR** 语义：命中任一标签即入选。
@@ -260,32 +269,59 @@ pub(crate) async fn create_task(db: &mut toasty::Db, input: NewTask) -> Result<T
         return Err(Error::Other("任务标题不能为空".into()));
     }
 
-    let tag_ids = ensure_tags(db, &input.tag_names).await?;
     let ts = now_ts();
-    let id = new_id();
+    let mut due_at = input.due_at;
+    // 开启循环必须有到期日：未填截止日期时自动取今天 23:59:59（REQ-0015）
+    let repeat_rule = input.repeat_rule.map(|r| {
+        if due_at.is_none() {
+            due_at = Some(today_end_of_day_ts(ts));
+        }
+        let anchor = due_at.unwrap_or(ts);
+        let mut norm = r.normalized(anchor);
+        norm.anchor_ts = anchor;
+        norm.completed_count = 0;
+        norm
+    });
+    let rule_str = repeat_rule.as_ref().and_then(RepeatRule::to_json);
+    let (series_id, occ) = if rule_str.is_some() {
+        (Some(new_id()), Some(1i64))
+    } else {
+        (None, None)
+    };
 
-    let row = toasty::create!(entity::Task {
+    let mut tx = db.transaction().await.map_err(db_err)?;
+    let tag_ids = ensure_tags_on(&mut tx, &input.tag_names).await?;
+    let id = new_id();
+    toasty::create!(entity::Task {
         id: id.clone(),
         vault_id: input.vault_id,
         title,
         note: input.note,
         priority: input.priority.as_i64(),
         status: TaskStatus::Active.as_str().to_string(),
-        due_at: input.due_at,
+        due_at,
         completed_at: None,
         sort_order: 0,
         created_at: ts,
         updated_at: ts,
+        repeat_rule: rule_str,
+        series_id,
+        occurrence_index: occ,
     })
-    .exec(db)
+    .exec(&mut tx)
     .await
     .map_err(db_err)?;
-
-    set_task_tags(db, &id, &tag_ids).await?;
-    get_task(db, &row.id).await
+    insert_task_tags_on(&mut tx, &id, &tag_ids).await?;
+    let task = get_task_on(&mut tx, &id).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(task)
 }
 
 pub(crate) async fn get_task(db: &mut toasty::Db, id: &str) -> Result<Task> {
+    get_task_on(db, id).await
+}
+
+async fn get_task_on(db: &mut dyn Executor, id: &str) -> Result<Task> {
     let rows = entity::Task::filter(entity::Task::fields().id().eq(id))
         .exec(db)
         .await
@@ -294,7 +330,7 @@ pub(crate) async fn get_task(db: &mut toasty::Db, id: &str) -> Result<Task> {
         return Err(Error::NotFound(format!("任务 {id}")));
     };
     let mut task: Task = row.into();
-    let mut map = tags_for_tasks(db, std::slice::from_ref(&task.id)).await?;
+    let mut map = tags_for_tasks_on(db, std::slice::from_ref(&task.id)).await?;
     task.tags = map.remove(&task.id).unwrap_or_default();
     Ok(task)
 }
@@ -347,7 +383,7 @@ pub(crate) async fn list_tasks(db: &mut toasty::Db, filter: &TaskFilter) -> Resu
 
     let mut tasks: Vec<Task> = rows.into_iter().map(Into::into).collect();
     let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
-    let mut tag_map = tags_for_tasks(db, &ids).await?;
+    let mut tag_map = tags_for_tasks_on(db, &ids).await?;
     for t in &mut tasks {
         t.tags = tag_map.remove(&t.id).unwrap_or_default();
     }
@@ -362,35 +398,110 @@ pub struct TaskEdit {
     pub due_at: Option<i64>,
     pub vault_id: String,
     pub tag_names: Vec<String>,
+    pub repeat_rule: Option<RepeatRule>,
 }
 
 pub(crate) async fn update_task(db: &mut toasty::Db, id: &str, edit: TaskEdit) -> Result<Task> {
-    let title = edit.title.trim();
+    update_task_scoped(db, id, edit, EditScope::AllOccurrences).await
+}
+
+/// 按作用范围编辑任务（D6B：仅本次 / 后续所有循环），单事务原子提交。
+pub(crate) async fn update_task_scoped(
+    db: &mut toasty::Db,
+    id: &str,
+    edit: TaskEdit,
+    scope: EditScope,
+) -> Result<Task> {
+    let title = edit.title.trim().to_string();
     if title.is_empty() {
         return Err(Error::Other("任务标题不能为空".into()));
     }
-    let tag_ids = ensure_tags(db, &edit.tag_names).await?;
 
+    let mut tx = db.transaction().await.map_err(db_err)?;
     let rows = entity::Task::filter(entity::Task::fields().id().eq(id))
-        .exec(db)
+        .exec(&mut tx)
         .await
         .map_err(db_err)?;
     let Some(mut row) = rows.into_iter().next() else {
         return Err(Error::NotFound(format!("任务 {id}")));
     };
+
+    let ts = now_ts();
+    let orig_rule = row.repeat_rule.as_deref().and_then(RepeatRule::from_json);
+    let orig_due = row.due_at;
+    let mut tag_map = tags_for_tasks_on(&mut tx, &[id.to_string()]).await?;
+    let orig_tag_names = tag_map
+        .remove(id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.name)
+        .collect::<Vec<_>>();
+    let orig_payload = InstancePayload {
+        title: row.title.clone(),
+        note: row.note.clone(),
+        priority: Priority::from_i64(row.priority),
+        vault_id: row.vault_id.clone(),
+        tag_names: orig_tag_names,
+    };
+    let orig_due_ts = orig_due.unwrap_or(ts);
+
+    let mut new_due = edit.due_at;
+    let rule_to_store = if scope == EditScope::OnlyThis && orig_rule.is_some() {
+        // 仅本次：保持当期规则非空（以便完成当期时仍触发系列推进并走模板还原）
+        if new_due.is_none() {
+            new_due = Some(ts.max(orig_due_ts));
+        }
+        apply_edit_rule(
+            orig_rule.as_ref(),
+            &orig_payload,
+            orig_due_ts,
+            edit.repeat_rule,
+            new_due.unwrap_or(ts),
+            EditScope::OnlyThis,
+        )
+    } else {
+        let r = edit.repeat_rule.map(|r| {
+            if new_due.is_none() {
+                new_due = Some(today_end_of_day_ts(ts));
+            }
+            let anchor = new_due.unwrap_or(ts);
+            let mut norm = r.normalized(anchor);
+            norm.anchor_ts = anchor;
+            norm.completed_count = orig_rule.as_ref().map(|o| o.completed_count).unwrap_or(0);
+            norm
+        });
+        r
+    };
+
+    let rule_str = rule_to_store.as_ref().and_then(RepeatRule::to_json);
+    let (series_id, occ) = if rule_str.is_some() {
+        (
+            row.series_id.clone().or_else(|| Some(new_id())),
+            row.occurrence_index.or(Some(1)),
+        )
+    } else {
+        (None, None)
+    };
+
+    let tag_ids = ensure_tags_on(&mut tx, &edit.tag_names).await?;
     row.update()
-        .title(title.to_string())
+        .title(title)
         .note(edit.note)
         .priority(edit.priority.as_i64())
-        .due_at(edit.due_at)
+        .due_at(new_due)
         .vault_id(edit.vault_id)
-        .updated_at(now_ts())
-        .exec(db)
+        .repeat_rule(rule_str)
+        .series_id(series_id)
+        .occurrence_index(occ)
+        .updated_at(ts)
+        .exec(&mut tx)
         .await
         .map_err(db_err)?;
 
-    set_task_tags(db, id, &tag_ids).await?;
-    get_task(db, id).await
+    set_task_tags_on(&mut tx, id, &tag_ids).await?;
+    let task = get_task_on(&mut tx, id).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(task)
 }
 
 pub(crate) async fn set_task_status(
@@ -417,6 +528,331 @@ pub(crate) async fn set_task_status(
         .await
         .map_err(db_err)?;
     Ok(())
+}
+
+/// 勾选完成任务的结果（REQ-0015）。
+#[derive(Debug, Clone)]
+pub struct CompleteOutcome {
+    /// 本次是否真正执行了完成（已完成任务的重复勾选幂等返回 `false`，绝不重复派生下一期）
+    pub changed: bool,
+    /// 新生成的下一期待办（非循环任务或循环已结束时为 `None`）
+    pub next: Option<Task>,
+    /// 本次完成后循环是否结束（规则到期或满 N 次）
+    pub series_finished: bool,
+}
+
+/// 取消完成任务的结果（D4A：仅在下一期未改动且无专注记录时自动撤回下一期）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UncompleteOutcome {
+    /// 已恢复为进行中（包括非循环任务与普通取消）
+    Uncompleted,
+    /// 下一期已被编辑或已有专注记录，拒绝强行撤回，库内数据未改动
+    BlockedByNextModified,
+}
+
+async fn payload_of_row(db: &mut dyn Executor, row: &entity::Task) -> Result<InstancePayload> {
+    let mut map = tags_for_tasks_on(db, std::slice::from_ref(&row.id)).await?;
+    let tags = map.remove(&row.id).unwrap_or_default();
+    Ok(InstancePayload {
+        title: row.title.clone(),
+        note: row.note.clone(),
+        priority: Priority::from_i64(row.priority),
+        vault_id: row.vault_id.clone(),
+        tag_names: tags.into_iter().map(|t| t.name).collect(),
+    })
+}
+
+async fn insert_next_instance_on(
+    db: &mut dyn Executor,
+    plan: &NextPlan,
+    series_id: &str,
+    occ: i64,
+    sort_order: i64,
+    now: i64,
+) -> Result<Task> {
+    let id = new_id();
+    let tag_ids = ensure_tags_on(db, &plan.payload.tag_names).await?;
+    toasty::create!(entity::Task {
+        id: id.clone(),
+        vault_id: plan.payload.vault_id.clone(),
+        title: plan.payload.title.clone(),
+        note: plan.payload.note.clone(),
+        priority: plan.payload.priority.as_i64(),
+        status: TaskStatus::Active.as_str().to_string(),
+        due_at: Some(plan.due_ts),
+        completed_at: None,
+        sort_order,
+        created_at: now,
+        updated_at: now,
+        repeat_rule: plan.rule.to_json(),
+        series_id: Some(series_id.to_string()),
+        occurrence_index: Some(occ),
+    })
+    .exec(db)
+    .await
+    .map_err(db_err)?;
+    insert_task_tags_on(db, &id, &tag_ids).await?;
+    get_task_on(db, &id).await
+}
+
+/// 完成循环任务：归档当期并克隆生成下一期（D1A），单事务执行，幂等防重。
+pub(crate) async fn complete_task(db: &mut toasty::Db, id: &str) -> Result<CompleteOutcome> {
+    let mut tx = db.transaction().await.map_err(db_err)?;
+    let rows = entity::Task::filter(entity::Task::fields().id().eq(id))
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+    let Some(mut row) = rows.into_iter().next() else {
+        return Err(Error::NotFound(format!("任务 {id}")));
+    };
+    if row.status == TaskStatus::Completed.as_str() {
+        tx.rollback().await.map_err(db_err)?;
+        return Ok(CompleteOutcome {
+            changed: false,
+            next: None,
+            series_finished: false,
+        });
+    }
+
+    let ts = now_ts();
+    let rule = row.repeat_rule.as_deref().and_then(RepeatRule::from_json);
+    let cur_occ = row.occurrence_index.unwrap_or(1);
+    let series_id = if rule.is_some() {
+        Some(row.series_id.clone().unwrap_or_else(new_id))
+    } else {
+        None
+    };
+
+    row.update()
+        .status(TaskStatus::Completed.as_str().to_string())
+        .completed_at(Some(ts))
+        .series_id(series_id.clone())
+        .occurrence_index(if series_id.is_some() {
+            Some(cur_occ)
+        } else {
+            None
+        })
+        .updated_at(ts)
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+
+    let Some(rule) = rule else {
+        tx.commit().await.map_err(db_err)?;
+        return Ok(CompleteOutcome {
+            changed: true,
+            next: None,
+            series_finished: false,
+        });
+    };
+    let payload = payload_of_row(&mut tx, &row).await?;
+    let cur_due_ts = row.due_at.unwrap_or(ts);
+    let plan = plan_next(&rule, &payload, cur_due_ts, ts, AdvanceKind::Complete);
+    match plan {
+        None => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(CompleteOutcome {
+                changed: true,
+                next: None,
+                series_finished: true,
+            })
+        }
+        Some(plan) => {
+            let sid = series_id.unwrap_or_else(new_id);
+            let next_occ = cur_occ + 1;
+            // 双保险：事务内再查一次该期次是否已存在（配合数据库部分唯一索引兜底）
+            let existing = entity::Task::filter(entity::Task::fields().series_id().eq(sid.clone()))
+                .filter(entity::Task::fields().occurrence_index().eq(next_occ))
+                .exec(&mut tx)
+                .await
+                .map_err(db_err)?;
+            let next_task = match existing.into_iter().next() {
+                Some(r) => {
+                    let mut t: Task = r.into();
+                    let mut m = tags_for_tasks_on(&mut tx, std::slice::from_ref(&t.id)).await?;
+                    t.tags = m.remove(&t.id).unwrap_or_default();
+                    t
+                }
+                None => {
+                    insert_next_instance_on(&mut tx, &plan, &sid, next_occ, row.sort_order, ts)
+                        .await?
+                }
+            };
+            tx.commit().await.map_err(db_err)?;
+            Ok(CompleteOutcome {
+                changed: true,
+                next: Some(next_task),
+                series_finished: false,
+            })
+        }
+    }
+}
+
+/// 取消完成（D4A）：非循环任务直接恢复；循环系列下一期未改动且无专注记录则一并撤回。
+pub(crate) async fn uncomplete_task(db: &mut toasty::Db, id: &str) -> Result<UncompleteOutcome> {
+    let mut tx = db.transaction().await.map_err(db_err)?;
+    let rows = entity::Task::filter(entity::Task::fields().id().eq(id))
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+    let Some(mut row) = rows.into_iter().next() else {
+        return Err(Error::NotFound(format!("任务 {id}")));
+    };
+    if row.status != TaskStatus::Completed.as_str() {
+        tx.rollback().await.map_err(db_err)?;
+        return Ok(UncompleteOutcome::Uncompleted);
+    }
+
+    let ts = now_ts();
+    let mut new_rule_json = row.repeat_rule.clone();
+    if let (Some(sid), Some(cur_occ)) = (row.series_id.clone(), row.occurrence_index) {
+        // 系列中所有比当期更晚的实例（正常只有自动派生的第 cur_occ+1 期）
+        let series_rows = entity::Task::filter(entity::Task::fields().series_id().eq(sid))
+            .exec(&mut tx)
+            .await
+            .map_err(db_err)?;
+        let later: Vec<entity::Task> = series_rows
+            .into_iter()
+            .filter(|r| r.occurrence_index.unwrap_or(0) > cur_occ)
+            .collect();
+
+        if !later.is_empty() {
+            // 只有「恰好只有紧挨着的下一期、且为未完成」才允许自动撤回，否则不动库
+            if later.len() != 1
+                || later[0].status != TaskStatus::Active.as_str()
+                || later[0].occurrence_index != Some(cur_occ + 1)
+            {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(UncompleteOutcome::BlockedByNextModified);
+            }
+            let next_row = later.into_iter().next().unwrap();
+            let sessions = entity::PomodoroSession::filter(
+                entity::PomodoroSession::fields()
+                    .task_id()
+                    .eq(next_row.id.clone()),
+            )
+            .exec(&mut tx)
+            .await
+            .map_err(db_err)?;
+            if !sessions.is_empty() {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(UncompleteOutcome::BlockedByNextModified);
+            }
+
+            // 用当期完成时刻（completed_at）与完成前的规则计数重算当初的 NextPlan，
+            // 与下一期现存字段逐项比对（不受秒级 updated_at 分辨率影响）
+            let mut prev_rule = row.repeat_rule.as_deref().and_then(RepeatRule::from_json);
+            if let Some(r) = prev_rule.as_mut() {
+                r.completed_count = r.completed_count.saturating_sub(1);
+            }
+            let cur_payload = payload_of_row(&mut tx, &row).await?;
+            let completed_at_ts = row.completed_at.unwrap_or(ts);
+            let expected = prev_rule.as_ref().and_then(|r| {
+                plan_next(
+                    r,
+                    &cur_payload,
+                    row.due_at.unwrap_or(ts),
+                    completed_at_ts,
+                    AdvanceKind::Complete,
+                )
+            });
+            let next_rule = next_row
+                .repeat_rule
+                .as_deref()
+                .and_then(RepeatRule::from_json);
+            let next_tags = tags_for_tasks_on(&mut tx, std::slice::from_ref(&next_row.id))
+                .await?
+                .remove(&next_row.id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.name)
+                .collect::<HashSet<_>>();
+            let untouched = match &expected {
+                Some(p) => {
+                    next_row.title == p.payload.title
+                        && next_row.note == p.payload.note
+                        && next_row.priority == p.payload.priority.as_i64()
+                        && next_row.vault_id == p.payload.vault_id
+                        && next_row.due_at == Some(p.due_ts)
+                        && next_rule.as_ref() == Some(&p.rule)
+                        && next_tags == p.payload.tag_names.iter().cloned().collect::<HashSet<_>>()
+                }
+                None => false,
+            };
+            if !untouched {
+                tx.rollback().await.map_err(db_err)?;
+                return Ok(UncompleteOutcome::BlockedByNextModified);
+            }
+
+            entity::TaskTag::filter(entity::TaskTag::fields().task_id().eq(next_row.id.clone()))
+                .delete()
+                .exec(&mut tx)
+                .await
+                .map_err(db_err)?;
+            entity::Task::filter(entity::Task::fields().id().eq(next_row.id.clone()))
+                .delete()
+                .exec(&mut tx)
+                .await
+                .map_err(db_err)?;
+            new_rule_json = prev_rule.as_ref().and_then(RepeatRule::to_json);
+        }
+    }
+
+    row.update()
+        .status(TaskStatus::Active.as_str().to_string())
+        .completed_at(None)
+        .repeat_rule(new_rule_json)
+        .updated_at(ts)
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(UncompleteOutcome::Uncompleted)
+}
+
+/// 跳过本期循环（D5A）：不记完成、完成计数不变，删除当期未完成实例并生成下一期；
+/// 若跳过导致下一期超出截止日期结束条件则循环结束（返回 `None`）。
+pub(crate) async fn skip_task_occurrence(db: &mut toasty::Db, id: &str) -> Result<Option<Task>> {
+    let mut tx = db.transaction().await.map_err(db_err)?;
+    let rows = entity::Task::filter(entity::Task::fields().id().eq(id))
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+    let Some(row) = rows.into_iter().next() else {
+        return Err(Error::NotFound(format!("任务 {id}")));
+    };
+    let Some(rule) = row.repeat_rule.as_deref().and_then(RepeatRule::from_json) else {
+        tx.rollback().await.map_err(db_err)?;
+        return Ok(None);
+    };
+
+    let ts = now_ts();
+    let payload = payload_of_row(&mut tx, &row).await?;
+    let cur_due_ts = row.due_at.unwrap_or(ts);
+    let cur_occ = row.occurrence_index.unwrap_or(1);
+    let sid = row.series_id.clone().unwrap_or_else(new_id);
+    let plan = plan_next(&rule, &payload, cur_due_ts, ts, AdvanceKind::Skip);
+
+    // 删除当期未完成实例（保留历史番茄钟会话与已完成记录，与现有 delete_task 一致）
+    entity::TaskTag::filter(entity::TaskTag::fields().task_id().eq(id))
+        .delete()
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+    entity::Task::filter(entity::Task::fields().id().eq(id))
+        .delete()
+        .exec(&mut tx)
+        .await
+        .map_err(db_err)?;
+
+    let next = match &plan {
+        None => None,
+        Some(p) => {
+            Some(insert_next_instance_on(&mut tx, p, &sid, cur_occ + 1, row.sort_order, ts).await?)
+        }
+    };
+    tx.commit().await.map_err(db_err)?;
+    Ok(next)
 }
 
 /// 删除任务：连带清掉标签关联（toasty 不会自动清理中间表）。
@@ -577,6 +1013,10 @@ async fn tag_name_taken(db: &mut toasty::Db, name: &str, except_id: Option<&str>
 
 /// 按名称确保标签存在，返回对应的 id 列表（顺序与输入一致、已去重）。
 pub(crate) async fn ensure_tags(db: &mut toasty::Db, names: &[String]) -> Result<Vec<String>> {
+    ensure_tags_on(db, names).await
+}
+
+async fn ensure_tags_on(db: &mut dyn Executor, names: &[String]) -> Result<Vec<String>> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for raw in names {
@@ -614,27 +1054,47 @@ pub(crate) async fn set_task_tags(
     tag_ids: &[String],
 ) -> Result<()> {
     let mut tx = db.transaction().await.map_err(db_err)?;
+    set_task_tags_on(&mut tx, task_id, tag_ids).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(())
+}
+
+async fn set_task_tags_on(db: &mut dyn Executor, task_id: &str, tag_ids: &[String]) -> Result<()> {
     entity::TaskTag::filter(entity::TaskTag::fields().task_id().eq(task_id))
         .delete()
-        .exec(&mut tx)
+        .exec(db)
         .await
         .map_err(db_err)?;
+    insert_task_tags_on(db, task_id, tag_ids).await
+}
+
+async fn insert_task_tags_on(
+    db: &mut dyn Executor,
+    task_id: &str,
+    tag_ids: &[String],
+) -> Result<()> {
     for tag_id in tag_ids {
         toasty::create!(entity::TaskTag {
             task_id: task_id.to_string(),
             tag_id: tag_id.clone(),
         })
-        .exec(&mut tx)
+        .exec(db)
         .await
         .map_err(db_err)?;
     }
-    tx.commit().await.map_err(db_err)?;
     Ok(())
 }
 
 /// 批量取任务的标签，用于列表渲染（避免逐行查询）。
 pub(crate) async fn tags_for_tasks(
     db: &mut toasty::Db,
+    task_ids: &[String],
+) -> Result<HashMap<String, Vec<Tag>>> {
+    tags_for_tasks_on(db, task_ids).await
+}
+
+async fn tags_for_tasks_on(
+    db: &mut dyn Executor,
     task_ids: &[String],
 ) -> Result<HashMap<String, Vec<Tag>>> {
     if task_ids.is_empty() {
@@ -930,6 +1390,10 @@ pub(crate) async fn import_export(db: &mut toasty::Db, file: ExportFile) -> Resu
             sort_order: 0,
             created_at,
             updated_at: now,
+            // 导出携带的循环规则只作历史快照保留；导入的是已完成任务且不写 series_id，绝不派生循环待办
+            repeat_rule: task.repeat.as_ref().and_then(RepeatRule::to_json),
+            series_id: None,
+            occurrence_index: None,
         })
         .exec(db)
         .await
