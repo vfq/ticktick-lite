@@ -1021,7 +1021,7 @@ async fn v030_db_upgrades_and_old_migration_set_opens_upgraded_db() {
     assert!(old_task.repeat_rule.is_none() && old_task.series_id.is_none());
 
     // 3) 老行上更新 / 建普通任务正常工作（省略新列的 SQL INSERT 也能跑）
-    let mut new_n = new_task(&"v-old".to_string(), "新版普通任务");
+    let mut new_n = new_task("v-old", "新版普通任务");
     new_n.due_at = Some(now_ts());
     store.create_task(new_n).await.unwrap();
     assert_eq!(

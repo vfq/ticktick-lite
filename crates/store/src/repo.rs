@@ -460,7 +460,7 @@ pub(crate) async fn update_task_scoped(
             EditScope::OnlyThis,
         )
     } else {
-        let r = edit.repeat_rule.map(|r| {
+        edit.repeat_rule.map(|r| {
             if new_due.is_none() {
                 new_due = Some(today_end_of_day_ts(ts));
             }
@@ -469,8 +469,7 @@ pub(crate) async fn update_task_scoped(
             norm.anchor_ts = anchor;
             norm.completed_count = orig_rule.as_ref().map(|o| o.completed_count).unwrap_or(0);
             norm
-        });
-        r
+        })
     };
 
     let rule_str = rule_to_store.as_ref().and_then(RepeatRule::to_json);
